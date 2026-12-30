@@ -38,18 +38,15 @@ struct Spring {
 struct RingSlot {
     bool live = false;
     u64 last_frame = 0;
-    float tx = 0.0f, ty = 0.0f, tw = 0.0f, th = 0.0f; // Last target rect
-    Spring sx, sy, sw, sh;                            // Glide toward the target rect
-    Spring pop{1.0f, 0.0f};                           // Pop-in bounce on target change
+    float tx = 0.0f, ty = 0.0f, tw = 0.0f, th = 0.0f; // Last focused rect
+    Spring pop{1.0f, 0.0f};                           // Onyx-style pop-in bounce on selection change
 };
 
 constexpr int RING_SLOTS = 4;
-constexpr float RING_GLIDE_FREQ = 8.0f;
-constexpr float RING_GLIDE_DAMPING = 0.82f;
 constexpr float RING_POP_FREQ = 7.0f;
 constexpr float RING_POP_DAMPING = 0.42f;
-constexpr float RING_POP_START = 1.06f;
-constexpr float RING_POP_PX = 50.0f; // Pop scale -> pixels of growth per side
+constexpr float RING_POP_START = 1.07f;
+constexpr float RING_POP_PX = 48.0f; // Pop scale -> pixels of growth per side
 constexpr float RING_SHIMMER_SPEED = 0.9f;
 constexpr float RING_SPAN = 1.35f;
 
@@ -170,67 +167,50 @@ void DrawFocusFrame(NVGcontext* vg, float x, float y, float w, float h, bool out
     const float g = theme::FOCUS_GAP;
     RingSlot& s = g_ring_slots[static_cast<size_t>(std::clamp(slot, 0, RING_SLOTS - 1))];
 
-    // Rect the ring is drawn around (glided), and its pop growth in px per side.
-    float ix = x, iy = y, iw = w, ih = h;
+    // Snap immediately to the active element (no flying across items or tabs); only animate the Onyx pop-in.
     float grow = 0.0f;
 
-    // A slot already drawn this frame (e.g. a module button under a modal) is drawn statically.
+    // A slot already drawn this frame (e.g. a second focused button or a module under a modal) is drawn statically.
     if (!(s.live && s.last_frame == g_frame)) {
         const bool fresh = !s.live || g_frame - s.last_frame > 1;
-        if (fresh) {
-            s.sx = {x, 0.0f};
-            s.sy = {y, 0.0f};
-            s.sw = {w, 0.0f};
-            s.sh = {h, 0.0f};
+        const float moved = std::fabs(x - s.tx) + std::fabs(y - s.ty) + std::fabs(w - s.tw) + std::fabs(h - s.th);
+        if (fresh || moved > 2.0f) {
             s.pop = {RING_POP_START, 0.0f};
-        } else {
-            const float moved = std::fabs(x - s.tx) + std::fabs(y - s.ty) + std::fabs(w - s.tw) + std::fabs(h - s.th);
-            if (moved > 2.0f && std::fabs(s.pop.x - 1.0f) < 0.02f) {
-                s.pop.x = RING_POP_START;
-            }
         }
         s.tx = x;
         s.ty = y;
         s.tw = w;
         s.th = h;
-        s.sx.Step(x, g_dt, RING_GLIDE_FREQ, RING_GLIDE_DAMPING);
-        s.sy.Step(y, g_dt, RING_GLIDE_FREQ, RING_GLIDE_DAMPING);
-        s.sw.Step(w, g_dt, RING_GLIDE_FREQ, RING_GLIDE_DAMPING);
-        s.sh.Step(h, g_dt, RING_GLIDE_FREQ, RING_GLIDE_DAMPING);
         s.pop.Step(1.0f, g_dt, RING_POP_FREQ, RING_POP_DAMPING);
         s.live = true;
         s.last_frame = g_frame;
 
-        ix = s.sx.x;
-        iy = s.sy.x;
-        iw = std::max(1.0f, s.sw.x);
-        ih = std::max(1.0f, s.sh.x);
         grow = (s.pop.x - 1.0f) * RING_POP_PX;
     }
 
     if (outset) {
         // Ring outer edge = item + gap + border (+ pop growth). Dark gap sits between item and ring.
         const float out = g + b + grow;
-        const float ox = ix - out;
-        const float oy = iy - out;
-        const float ow = iw + out * 2.0f;
-        const float oh = ih + out * 2.0f;
+        const float ox = x - out;
+        const float oy = y - out;
+        const float ow = w + out * 2.0f;
+        const float oh = h + out * 2.0f;
 
         DrawRingGlow(vg, ox, oy, ow, oh);
 
         nvgBeginPath(vg);
         nvgRect(vg, ox + b, oy + b, ow - b * 2.0f, oh - b * 2.0f);
-        nvgRect(vg, ix, iy, iw, ih);
+        nvgRect(vg, x, y, w, h);
         nvgPathWinding(vg, NVG_HOLE);
         nvgFillColor(vg, theme::FocusGap());
         nvgFill(vg);
 
         DrawShimmerBorder(vg, ox, oy, ow, oh, b);
     } else {
-        const float ox = ix - grow;
-        const float oy = iy - grow;
-        const float ow = iw + grow * 2.0f;
-        const float oh = ih + grow * 2.0f;
+        const float ox = x - grow;
+        const float oy = y - grow;
+        const float ow = w + grow * 2.0f;
+        const float oh = h + grow * 2.0f;
 
         DrawRingGlow(vg, ox, oy, ow, oh);
 

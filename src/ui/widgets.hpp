@@ -22,7 +22,7 @@ void DrawRectFill(NVGcontext* vg, float x, float y, float w, float h, NVGcolor c
 void DrawRectStroke(NVGcontext* vg, float x, float y, float w, float h, float width, NVGcolor color);
 // Call once at the start of every frame: advances the focus-ring animation clock.
 void FocusRingBeginFrame();
-// Animated focus ring (glide + pop + teal shimmer + breathing glow). `slot` keeps independent
+// Animated focus ring (Onyx pop-in + teal shimmer + breathing glow). `slot` keeps independent
 // animation state: 0 lists/grids, 1 buttons, 2 modal buttons, 3 progress screen.
 void DrawFocusFrame(NVGcontext* vg, float x, float y, float w, float h, bool outset = true, int slot = 0);
 void DrawLine(NVGcontext* vg, float x1, float y1, float x2, float y2, float width, NVGcolor color);
