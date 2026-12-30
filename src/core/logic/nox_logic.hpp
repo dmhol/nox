@@ -89,7 +89,7 @@ inline bool ShouldPreserveUserAmsFile(std::string_view zip_rel_path, bool dest_e
     while (!p.empty() && p.front() == '/') {
         p.erase(p.begin());
     }
-    if (p == "exosphere.ini" || p == "bootloader/hekate_ipl.ini") {
+    if (p == "exosphere.ini" || p == "bootloader/hekate_ipl.ini" || p == "hbmenu.nro") {
         return true;
     }
     if (p.starts_with("atmosphere/config/") && EndsWithIC(p, ".ini")) {
@@ -99,6 +99,26 @@ inline bool ShouldPreserveUserAmsFile(std::string_view zip_rel_path, bool dest_e
         return true;
     }
     return false;
+}
+
+// Builds a temporary Hekate hekate_ipl.ini that immediately chainloads nox_updater.bin.
+inline std::string BuildTempHekateAutobootIni(std::string_view payload_rel_path = "bootloader/payloads/nox_updater.bin") {
+    std::string ini;
+    ini.reserve(256);
+    ini += "[config]\n";
+    ini += "autoboot=1\n";
+    ini += "autoboot_list=0\n";
+    ini += "bootwait=0\n";
+    ini += "backlight=100\n";
+    ini += "autohosoff=0\n";
+    ini += "autonogc=1\n";
+    ini += "updater2p=0\n";
+    ini += "bootprotect=0\n\n";
+    ini += "[Nox Updater]\n";
+    ini += "payload=";
+    ini += payload_rel_path;
+    ini += "\n";
+    return ini;
 }
 
 // Resolves install destination path for Nox Self-Updater:

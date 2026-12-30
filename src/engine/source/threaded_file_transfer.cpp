@@ -700,11 +700,29 @@ Result TransferUnzip(ui::ProgressBox* pbox, void* zfile, fs::Fs* fs, const fs::F
     }
 
     fs::File f;
-    R_TRY(fs->OpenFile(path, FsOpenMode_Write, &f));
+    Result open_rc = fs->OpenFile(path, FsOpenMode_Write, &f);
+    if (R_SUCCEEDED(open_rc) && rc == FsError_PathAlreadyExists) {
+        open_rc = f.SetSize(size);
+        if (R_FAILED(open_rc)) {
+            f.Close();
+        }
+    }
 
-    // only update the size if this is an existing file.
-    if (rc == FsError_PathAlreadyExists) {
-        R_TRY(f.SetSize(size));
+    // Fallback for existing locked/read-only files (e.g. /atmosphere/package3):
+    // delete and recreate cleanly before retrying OpenFile.
+    if (R_FAILED(open_rc)) {
+        log_write("unzip open/setsize failed for %s: 0x%08X, retrying via delete+recreate\n", path.s, open_rc);
+        fs->DeleteFile(path);
+        const Result rec_rc = fs->CreateFile(path, size, 0);
+        if (R_FAILED(rec_rc)) {
+            log_write("unzip recreate failed for %s: 0x%08X\n", path.s, rec_rc);
+            R_THROW(rec_rc);
+        }
+        open_rc = fs->OpenFile(path, FsOpenMode_Write, &f);
+        if (R_FAILED(open_rc)) {
+            log_write("unzip reopen failed for %s: 0x%08X\n", path.s, open_rc);
+            R_THROW(open_rc);
+        }
     }
 
     // NOTES: do not use temp file with rename / delete after as it massively slows

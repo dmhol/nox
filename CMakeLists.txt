@@ -12,7 +12,7 @@ if (NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     endif()
 endif()
 
-set(NOX_VERSION "0.1.0")
+set(NOX_VERSION "0.1.1")
 project(nox VERSION ${NOX_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
@@ -23,6 +23,7 @@ option(NOX_ENABLE_MTP       "Enable USB MTP server (libhaze)" ON)
 option(NOX_ENABLE_FTP       "Enable FTP server (ftpsrv)" ON)
 option(NOX_ENABLE_USB_HDD   "Enable USB HDD storage (libusbhsfs)" ON)
 option(NOX_ENABLE_FORWARDER "Enable HOME Menu Forwarder & 3/4 CPU core hbl" ON)
+option(NOX_ENABLE_AMS_PAYLOAD "Build and embed bare-metal nox_updater.bin payload" ON)
 
 if (LTO)
     if (CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
@@ -161,6 +162,11 @@ if (NOX_ENABLE_FORWARDER)
     target_compile_options(nox PRIVATE --embed-dir=${CMAKE_BINARY_DIR}/hbl)
 endif()
 
+if (NOX_ENABLE_AMS_PAYLOAD)
+    target_compile_options(nox PRIVATE --embed-dir=${CMAKE_BINARY_DIR}/payload)
+    target_compile_definitions(nox PRIVATE NOX_HAS_UPDATER_PAYLOAD=1)
+endif()
+
 include(FetchContent)
 set(FETCHCONTENT_QUIET FALSE)
 
@@ -273,7 +279,44 @@ if (NOX_ENABLE_MTP)
     list(APPEND NOX_FETCH_LIST libhaze)
 endif()
 
+if (NOX_ENABLE_AMS_PAYLOAD AND NOT EXISTS "${CMAKE_SOURCE_DIR}/refs/hekate/bdk/bdk.h")
+    FetchContent_Declare(hekate_bdk
+        GIT_REPOSITORY https://github.com/CTCaer/hekate.git
+        GIT_TAG v6.5.6
+        GIT_SHALLOW TRUE
+        SOURCE_SUBDIR NONE
+    )
+    list(APPEND NOX_FETCH_LIST hekate_bdk)
+endif()
+
 FetchContent_MakeAvailable(${NOX_FETCH_LIST})
+
+if (NOX_ENABLE_AMS_PAYLOAD)
+    if (EXISTS "${CMAKE_SOURCE_DIR}/refs/hekate/bdk/bdk.h")
+        set(NOX_HEKATE_DIR "${CMAKE_SOURCE_DIR}/refs/hekate")
+    else()
+        set(NOX_HEKATE_DIR "${hekate_bdk_SOURCE_DIR}")
+    endif()
+    set(NOX_UPDATER_BIN "${CMAKE_BINARY_DIR}/payload/nox_updater.bin")
+    add_custom_command(
+        OUTPUT "${NOX_UPDATER_BIN}"
+        COMMAND make -C "${CMAKE_SOURCE_DIR}/payload"
+            HEKATE_DIR="${NOX_HEKATE_DIR}"
+            BUILDDIR="${CMAKE_BINARY_DIR}/payload/obj"
+            OUTPUT="${NOX_UPDATER_BIN}"
+            -j4
+        DEPENDS
+            "${CMAKE_SOURCE_DIR}/payload/Makefile"
+            "${CMAKE_SOURCE_DIR}/payload/start.S"
+            "${CMAKE_SOURCE_DIR}/payload/link.ld"
+            "${CMAKE_SOURCE_DIR}/payload/ffconf.h"
+            "${CMAKE_SOURCE_DIR}/payload/gfx_nox.h"
+            "${CMAKE_SOURCE_DIR}/payload/gfx_nox.c"
+            "${CMAKE_SOURCE_DIR}/payload/main.c"
+        COMMENT "Building bare-metal BPMP payload nox_updater.bin"
+    )
+    add_custom_target(nox_updater_payload DEPENDS "${NOX_UPDATER_BIN}")
+endif()
 
 execute_process(
     COMMAND ${nanovg_patch_command}
@@ -359,6 +402,9 @@ target_include_directories(nox PRIVATE
 
 if (NOX_ENABLE_FORWARDER)
     add_dependencies(nox hbl_nso hbl_npdm)
+endif()
+if (NOX_ENABLE_AMS_PAYLOAD)
+    add_dependencies(nox nox_updater_payload)
 endif()
 
 nx_generate_nacp(

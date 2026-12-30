@@ -21,7 +21,9 @@ public:
 
 private:
     void ReadInstalledVersion();
+    void RecoverHekateIniIfNeeded();
     void CheckLatestAsync(Services& svc);
+    void RequestUpdate(Services& svc);
     void StartUpdate(Services& svc);
 
     std::string m_installed_ver{"Unknown"};
@@ -33,6 +35,7 @@ private:
     bool m_checking{false};
     bool m_checked_once{false};
     bool m_update_available{false};
+    int m_focused_btn{0}; // 0 = Check Updates, 1 = Update Atmosphere
     std::stop_source m_stop{};
 
     Rect m_check_btn{};

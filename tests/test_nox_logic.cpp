@@ -51,16 +51,17 @@ int main() {
         assert(ShouldPreserveUserAmsFile("atmosphere/hosts/default.txt", true));
         assert(ShouldPreserveUserAmsFile("exosphere.ini", true));
         assert(ShouldPreserveUserAmsFile("bootloader/hekate_ipl.ini", true));
+        assert(ShouldPreserveUserAmsFile("hbmenu.nro", true));
 
         // If destination does NOT exist yet, allow fresh install from ZIP
         assert(!ShouldPreserveUserAmsFile("atmosphere/config/override_config.ini", false));
         assert(!ShouldPreserveUserAmsFile("exosphere.ini", false));
+        assert(!ShouldPreserveUserAmsFile("hbmenu.nro", false));
 
         // Core Atmosphere binaries MUST be overwritten
         assert(!ShouldPreserveUserAmsFile("atmosphere/package3", true));
         assert(!ShouldPreserveUserAmsFile("atmosphere/stratosphere.romfs", true));
         assert(!ShouldPreserveUserAmsFile("atmosphere/reboot_payload.bin", true));
-        assert(!ShouldPreserveUserAmsFile("hbmenu.nro", true));
     }
 
     // 5. Self-update destination resolution
@@ -70,6 +71,16 @@ int main() {
         assert(ResolveSelfUpdateDest("/switch/nox/nox.nro", "/hbmenu.nro") == "/switch/nox/nox.nro");
         assert(ResolveSelfUpdateDest("hbmenu.nro", "/switch/nox/nox.nro") == "/hbmenu.nro");
         assert(ResolveSelfUpdateDest("", "/switch/nox/nox.nro") == "/switch/nox/nox.nro");
+    }
+
+    // 6. Temporary Hekate autoboot INI generation for Nox Updater payload
+    {
+        const auto ini = BuildTempHekateAutobootIni();
+        assert(ini.find("[config]\n") != std::string::npos);
+        assert(ini.find("autoboot=1\n") != std::string::npos);
+        assert(ini.find("autoboot_list=0\n") != std::string::npos);
+        assert(ini.find("bootwait=0\n") != std::string::npos);
+        assert(ini.find("payload=bootloader/payloads/nox_updater.bin\n") != std::string::npos);
     }
 
     std::cout << "All Nox core logic tests passed!\n";
