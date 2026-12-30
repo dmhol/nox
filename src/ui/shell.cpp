@@ -1,0 +1,485 @@
+#include "ui/shell.hpp"
+#include "ui/theme.hpp"
+#include "ui/widgets.hpp"
+#include "core/i18n.hpp"
+#include "utils/utils.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <ctime>
+
+namespace nox::ui {
+
+Shell::Shell(Services& svc) : m_svc{svc} {}
+
+void Shell::RegisterModule(std::unique_ptr<FeatureModule> mod) {
+    m_modules.push_back(std::move(mod));
+    m_tab_layout_valid = false;
+}
+
+void Shell::StartAllModules() {
+    for (auto& m : m_modules) {
+        m->OnAppStart(m_svc);
+    }
+    if (!m_modules.empty()) {
+        m_modules[m_active_tab]->OnEnter(m_svc);
+    }
+    UpdateStatusCache();
+}
+
+void Shell::ShutdownAllModules() {
+    if (!m_modules.empty() && m_active_tab >= 0 && m_active_tab < static_cast<int>(m_modules.size())) {
+        m_modules[m_active_tab]->OnLeave(m_svc);
+    }
+    for (auto it = m_modules.rbegin(); it != m_modules.rend(); ++it) {
+        (*it)->OnAppShutdown(m_svc);
+    }
+}
+
+void Shell::ShowToast(const std::string& msg) {
+    m_toast_text = msg;
+    m_toast_until_ns = armTicksToNs(armGetSystemTick()) + 2'800'000'000ULL;
+}
+
+void Shell::OpenModal(ModalRequest req) {
+    m_modal_sel = std::clamp(req.default_index, 0, std::max(0, static_cast<int>(req.buttons.size()) - 1));
+    m_modal = std::move(req);
+}
+
+void Shell::RunProgress(std::unique_ptr<sphaira::ui::ProgressBox> pbox) {
+    m_progress = std::move(pbox);
+}
+
+void Shell::SwitchTab(int index) {
+    if (m_modules.empty()) {
+        return;
+    }
+    const int count = static_cast<int>(m_modules.size());
+    index = (index % count + count) % count;
+    if (index == m_active_tab) {
+        return;
+    }
+    m_modules[m_active_tab]->OnLeave(m_svc);
+    m_active_tab = index;
+    m_modules[m_active_tab]->OnEnter(m_svc);
+}
+
+Rect Shell::ContentArea() const {
+    return Rect{
+        theme::PAD_X,
+        theme::TOP_BAR_H + theme::PAD_Y,
+        theme::SCREEN_W - theme::PAD_X * 2.0f,
+        theme::SCREEN_H - theme::TOP_BAR_H - theme::FOOTER_H - theme::PAD_Y * 2.0f
+    };
+}
+
+void Shell::UpdateStatusCache() {
+    const u64 now = armTicksToNs(armGetSystemTick());
+    if (now < m_next_status_poll_ns) {
+        return;
+    }
+    m_next_status_poll_ns = now + 5'000'000'000ULL;
+
+    psmGetBatteryChargePercentage(&m_battery_pct);
+    std::snprintf(m_battery_str, sizeof(m_battery_str), "%u%%", m_battery_pct);
+
+    const std::time_t t = std::time(nullptr);
+    if (const auto* tm = std::localtime(&t)) {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%02d:%02d", tm->tm_hour, tm->tm_min);
+        m_clock_str = buf;
+    }
+
+    if (!m_progress) {
+        m_svc.storage.RefreshSpace();
+    }
+    const std::string sd_str = sphaira::utils::formatSizeStorage(static_cast<u64>(std::max<s64>(0, m_svc.storage.SdFree())));
+    const std::string nand_str = sphaira::utils::formatSizeStorage(static_cast<u64>(std::max<s64>(0, m_svc.storage.NandFree())));
+    m_space_str = "SD " + sd_str + "  ·  NAND " + nand_str;
+}
+
+void Shell::Update(const InputState& in) {
+    m_svc.DrainUiQueue();
+    UpdateStatusCache();
+
+    for (auto& m : m_modules) {
+        m->TickBackground(m_svc);
+    }
+
+    if (m_progress) {
+        m_pressed_footer_idx = -1;
+        UpdateProgress(in);
+        return;
+    }
+
+    if (m_modal) {
+        m_pressed_footer_idx = -1;
+        UpdateModal(in);
+        return;
+    }
+
+    // Track finger press highlight on footer hints
+    m_pressed_footer_idx = -1;
+    if (in.touch_down) {
+        for (size_t i = 0; i < m_footer_hits.size(); ++i) {
+            if (m_footer_hits[i].rect.Contains(in.touch_x, in.touch_y)) {
+                m_pressed_footer_idx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+
+    // Global Plus -> Exit
+    if (in.PressedOnce(HidNpadButton_Plus)) {
+        m_svc.exit_requested = true;
+        return;
+    }
+
+    // L / R switch top tabs
+    if (in.PressedOnce(HidNpadButton_L)) {
+        SwitchTab(m_active_tab - 1);
+        return;
+    }
+    if (in.PressedOnce(HidNpadButton_R)) {
+        SwitchTab(m_active_tab + 1);
+        return;
+    }
+
+    // Touch tap on top tab bar
+    if (in.touch_tap && in.touch_y <= theme::TOP_BAR_H) {
+        for (size_t i = 0; i < m_tab_rects.size(); ++i) {
+            if (m_tab_rects[i].Contains(in.touch_x, in.touch_y)) {
+                SwitchTab(static_cast<int>(i));
+                return;
+            }
+        }
+    }
+
+    // Touch tap on bottom footer hints -> synthesize corresponding gamepad button
+    if (in.touch_tap) {
+        for (const auto& hit : m_footer_hits) {
+            if (!hit.rect.Contains(in.touch_x, in.touch_y)) {
+                continue;
+            }
+            if (hit.key == "L/R") {
+                SwitchTab(m_active_tab + 1);
+                return;
+            }
+            if (hit.key == "+") {
+                m_svc.exit_requested = true;
+                return;
+            }
+            u64 btn = 0;
+            if (hit.key == "A")      btn = HidNpadButton_A;
+            else if (hit.key == "B") btn = HidNpadButton_B;
+            else if (hit.key == "X") btn = HidNpadButton_X;
+            else if (hit.key == "Y") btn = HidNpadButton_Y;
+            else if (hit.key == "-") btn = HidNpadButton_Minus;
+            if (btn != 0 && !m_modules.empty()) {
+                InputState synth{};
+                synth.down = btn;
+                synth.down_raw = btn;
+                m_modules[m_active_tab]->Update(synth, ContentArea(), m_svc);
+                return;
+            }
+        }
+    }
+
+    if (!m_modules.empty()) {
+        m_modules[m_active_tab]->Update(in, ContentArea(), m_svc);
+    }
+}
+
+void Shell::UpdateModal(const InputState& in) {
+    if (!m_modal) {
+        return;
+    }
+    const int n = static_cast<int>(m_modal->buttons.size());
+    if (in.PressedOnce(HidNpadButton_B)) {
+        m_modal.reset();
+        return;
+    }
+    if (n > 0) {
+        if (in.Pressed(HidNpadButton_Up) || in.Pressed(HidNpadButton_Left)) {
+            m_modal_sel = (m_modal_sel - 1 + n) % n;
+        } else if (in.Pressed(HidNpadButton_Down) || in.Pressed(HidNpadButton_Right)) {
+            m_modal_sel = (m_modal_sel + 1) % n;
+        } else if (in.PressedOnce(HidNpadButton_A)) {
+            auto cb = m_modal->buttons[m_modal_sel].on_click;
+            m_modal.reset();
+            if (cb) {
+                cb();
+            }
+            return;
+        } else if (in.touch_tap) {
+            for (int i = 0; i < n && i < static_cast<int>(m_modal_btn_rects.size()); ++i) {
+                if (m_modal_btn_rects[i].Contains(in.touch_x, in.touch_y)) {
+                    auto cb = m_modal->buttons[i].on_click;
+                    m_modal.reset();
+                    if (cb) {
+                        cb();
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+void Shell::UpdateProgress(const InputState& in) {
+    if (!m_progress) {
+        return;
+    }
+    const auto snap = m_progress->GetSnapshot();
+    if (snap.finished) {
+        auto pbox = std::move(m_progress);
+        pbox->FinishOnUiThread();
+        m_svc.storage.RefreshSpace();
+        m_next_status_poll_ns = 0; // refresh cached SD/NAND string immediately
+        return;
+    }
+    if (in.PressedOnce(HidNpadButton_B) ||
+        (in.touch_tap && m_progress_cancel_rect.Contains(in.touch_x, in.touch_y))) {
+        m_progress->RequestExit();
+    }
+}
+
+void Shell::Draw(NVGcontext* vg) {
+    DrawTopBar(vg);
+
+    if (!m_modules.empty()) {
+        nvgSave(vg);
+        nvgScissor(vg, 0, theme::TOP_BAR_H, theme::SCREEN_W, theme::SCREEN_H - theme::TOP_BAR_H - theme::FOOTER_H);
+        m_modules[m_active_tab]->Draw(vg, ContentArea(), m_svc);
+        nvgRestore(vg);
+    }
+
+    DrawFooter(vg);
+    DrawToast(vg);
+
+    if (m_modal) {
+        DrawModal(vg);
+    }
+    if (m_progress) {
+        DrawProgress(vg);
+    }
+}
+
+void Shell::DrawTopBar(NVGcontext* vg) {
+    DrawRectFill(vg, 0, 0, theme::SCREEN_W, theme::TOP_BAR_H, theme::BarBg());
+    DrawLine(vg, 0, theme::TOP_BAR_H - 0.5f, theme::SCREEN_W, theme::TOP_BAR_H - 0.5f, 1.0f, theme::Divider());
+
+    const Language cur_lang = nox::i18n::GetLanguage();
+    bool layout_dirty = !m_tab_layout_valid || m_cached_lang != cur_lang || m_tab_labels.size() != m_modules.size();
+    if (!layout_dirty) {
+        for (size_t i = 0; i < m_modules.size(); ++i) {
+            const std::string ov = m_modules[i]->TabTitleOverride(m_svc);
+            const char* wanted = ov.empty() ? nox::i18n::Tr(m_modules[i]->TitleKey()) : ov.c_str();
+            if (m_tab_labels[i] != wanted) {
+                layout_dirty = true;
+                break;
+            }
+        }
+    }
+
+    if (layout_dirty) {
+        m_cached_lang = cur_lang;
+        m_tab_layout_valid = true;
+        m_tab_rects.clear();
+        m_tab_labels.clear();
+        float tx = theme::PAD_X - 8.0f;
+        if (DefaultFontId() >= 0) nvgFontFaceId(vg, DefaultFontId());
+        else nvgFontFace(vg, "Standard");
+        nvgFontSize(vg, 18.0f);
+
+        for (size_t i = 0; i < m_modules.size(); ++i) {
+            std::string title = m_modules[i]->TabTitleOverride(m_svc);
+            if (title.empty()) {
+                title = nox::i18n::Tr(m_modules[i]->TitleKey());
+            }
+            const float tw = nvgTextBounds(vg, 0, 0, title.c_str(), nullptr, nullptr);
+            const float btn_w = tw + 34.0f;
+            m_tab_rects.push_back(Rect{tx, 0.0f, btn_w, theme::TOP_BAR_H});
+            m_tab_labels.push_back(std::move(title));
+            tx += btn_w + 4.0f;
+        }
+    }
+
+    // Pure flat tabs starting cleanly from left edge (NO logo, NO "NOX" text, NO IP address)
+    for (int i = 0; i < static_cast<int>(m_tab_rects.size()); ++i) {
+        const Rect& r = m_tab_rects[i];
+        const bool active = (i == m_active_tab);
+        DrawText(vg, r.x + r.w * 0.5f, theme::TOP_BAR_H * 0.5f, 18.0f,
+                 active ? theme::Accent() : theme::TextTab(), m_tab_labels[i].c_str(),
+                 NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+        if (active) {
+            DrawRectFill(vg, r.x + 6.0f, theme::TOP_BAR_H - 3.0f, r.w - 12.0f, 3.0f, theme::Accent());
+        }
+    }
+
+    // Right status: Mode (Full RAM / Applet) + Clock + Battery %
+    float rx = theme::SCREEN_W - theme::PAD_X;
+    DrawText(vg, rx, theme::TOP_BAR_H * 0.5f, 16.0f, theme::TextTab(), m_battery_str, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+    rx -= 58.0f;
+
+    DrawText(vg, rx, theme::TOP_BAR_H * 0.5f, 16.0f, theme::TextTab(), m_clock_str.c_str(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+    rx -= 68.0f;
+
+    const char* mode_lbl = m_svc.is_application ? nox::i18n::Tr("Full RAM") : nox::i18n::Tr("Applet");
+    nvgFontSize(vg, 14.0f);
+    const float mw = nvgTextBounds(vg, 0, 0, mode_lbl, nullptr, nullptr) + 18.0f;
+    const Rect mr{rx - mw, (theme::TOP_BAR_H - 24.0f) * 0.5f, mw, 24.0f};
+    DrawRectFill(vg, mr.x, mr.y, mr.w, mr.h, m_svc.is_application ? theme::ModalBg() : theme::AmberBg());
+    DrawRectStroke(vg, mr.x, mr.y, mr.w, mr.h, 1.0f, m_svc.is_application ? theme::BorderStrong() : theme::AmberBorder());
+    DrawText(vg, mr.x + mr.w * 0.5f, mr.y + mr.h * 0.5f, 14.0f,
+             m_svc.is_application ? theme::TextTab() : theme::Amber(), mode_lbl,
+             NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+}
+
+void Shell::DrawFooter(NVGcontext* vg) {
+    const float fy = theme::SCREEN_H - theme::FOOTER_H;
+    DrawRectFill(vg, 0, fy, theme::SCREEN_W, theme::FOOTER_H, theme::BarBg());
+    DrawLine(vg, 0, fy + 0.5f, theme::SCREEN_W, fy + 0.5f, 1.0f, theme::Divider());
+
+    const float cy = fy + theme::FOOTER_H * 0.5f;
+    float hx = theme::PAD_X;
+    m_footer_hits.clear();
+
+    if (!m_modules.empty()) {
+        const auto hints = m_modules[m_active_tab]->GetHints(m_svc);
+        if (DefaultFontId() >= 0) nvgFontFaceId(vg, DefaultFontId());
+        else nvgFontFace(vg, "Standard");
+        nvgFontSize(vg, 14.0f);
+        char key_buf[32];
+        for (size_t i = 0; i < hints.size(); ++i) {
+            const auto& h = hints[i];
+            std::snprintf(key_buf, sizeof(key_buf), "[%s]", h.key.c_str());
+            const float kw = nvgTextBounds(vg, 0, 0, key_buf, nullptr, nullptr);
+            const float lw = nvgTextBounds(vg, 0, 0, h.label.c_str(), nullptr, nullptr);
+            const float item_start = hx;
+            const float item_w = kw + 6.0f + lw;
+
+            // Generous touch hitbox (40px tall) while keeping footer visually compact (30px)
+            m_footer_hits.push_back(FooterHit{
+                Rect{item_start - 8.0f, fy - 10.0f, item_w + 16.0f, theme::FOOTER_H + 10.0f},
+                h.key
+            });
+
+            const bool pressed = (static_cast<int>(i) == m_pressed_footer_idx);
+            if (pressed) {
+                DrawRectFill(vg, item_start - 6.0f, fy + 1.0f, item_w + 12.0f, theme::FOOTER_H - 1.0f, theme::AccentBg());
+            }
+
+            DrawText(vg, hx, cy, 14.0f, pressed ? theme::Accent() : theme::Text(), key_buf, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+            hx += kw + 6.0f;
+            DrawText(vg, hx, cy, 14.0f, pressed ? theme::Accent() : theme::TextMuted(), h.label.c_str(), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+            hx += lw + 20.0f;
+        }
+    }
+
+    // Right: cached SD & NAND free space string (updated every 5s or after transfers)
+    DrawText(vg, theme::SCREEN_W - theme::PAD_X, cy, 14.0f, theme::TextTab(), m_space_str.c_str(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+}
+
+void Shell::DrawModal(NVGcontext* vg) {
+    if (!m_modal) {
+        return;
+    }
+    DrawRectFill(vg, 0, 0, theme::SCREEN_W, theme::SCREEN_H, theme::Scrim());
+
+    const int n = static_cast<int>(m_modal->buttons.size());
+    const float w = 560.0f;
+    const float btn_h = 44.0f;
+    const float btn_gap = 10.0f;
+    const float body_h = m_modal->body.empty() ? 0.0f : 64.0f;
+    const float h = 76.0f + body_h + n * (btn_h + btn_gap) + 18.0f;
+    const float x = (theme::SCREEN_W - w) * 0.5f;
+    const float y = (theme::SCREEN_H - h) * 0.5f;
+
+    DrawRectFill(vg, x, y, w, h, theme::ModalBg());
+    DrawRectStroke(vg, x, y, w, h, 2.0f, theme::Accent());
+
+    DrawTextTruncated(vg, x + 24.0f, y + 34.0f, w - 48.0f, 22.0f, theme::Text(), m_modal->title);
+    DrawLine(vg, x + 24.0f, y + 56.0f, x + w - 24.0f, y + 56.0f, 1.0f, theme::Divider());
+
+    float cy = y + 74.0f;
+    if (!m_modal->body.empty()) {
+        nvgFontFace(vg, "Standard");
+        nvgFontSize(vg, 16.0f);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+        nvgFillColor(vg, theme::TextTab());
+        nvgTextBox(vg, x + 24.0f, cy, w - 48.0f, m_modal->body.c_str(), nullptr);
+        cy += body_h;
+    }
+
+    m_modal_btn_rects.clear();
+    for (int i = 0; i < n; ++i) {
+        const Rect br{x + 24.0f, cy, w - 48.0f, btn_h};
+        m_modal_btn_rects.push_back(br);
+        const auto& b = m_modal->buttons[i];
+        ButtonStyle st = ButtonStyle::Default;
+        if (b.danger) st = ButtonStyle::Danger;
+        else if (b.accent) st = ButtonStyle::Accent;
+        DrawButton(vg, br, b.label.c_str(), st, i == m_modal_sel);
+        cy += btn_h + btn_gap;
+    }
+}
+
+void Shell::DrawProgress(NVGcontext* vg) {
+    if (!m_progress) {
+        return;
+    }
+    const auto snap = m_progress->GetSnapshot();
+    DrawRectFill(vg, 0, 0, theme::SCREEN_W, theme::SCREEN_H, theme::Scrim());
+
+    const float w = 620.0f;
+    const float h = 230.0f;
+    const float x = (theme::SCREEN_W - w) * 0.5f;
+    const float y = (theme::SCREEN_H - h) * 0.5f;
+
+    DrawRectFill(vg, x, y, w, h, theme::ModalBg());
+    DrawRectStroke(vg, x, y, w, h, 2.0f, theme::Accent());
+
+    DrawTextTruncated(vg, x + 24.0f, y + 34.0f, w - 48.0f, 22.0f, theme::Text(), snap.action);
+    DrawTextTruncated(vg, x + 24.0f, y + 66.0f, w - 48.0f, 16.0f, theme::TextTab(), snap.title);
+    DrawTextTruncated(vg, x + 24.0f, y + 96.0f, w - 48.0f, 15.0f, theme::TextMuted(), snap.transfer);
+
+    const float ratio = (snap.size > 0) ? (static_cast<float>(snap.offset) / static_cast<float>(snap.size)) : 0.0f;
+    DrawProgressBar(vg, x + 24.0f, y + 122.0f, w - 48.0f, 8.0f, ratio);
+
+    char left_buf[64];
+    std::snprintf(left_buf, sizeof(left_buf), "%d%%", static_cast<int>(std::clamp(ratio, 0.0f, 1.0f) * 100.0f));
+    DrawText(vg, x + 24.0f, y + 148.0f, 15.0f, theme::Accent(), left_buf, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+
+    std::string right_str;
+    if (snap.speed > 0) {
+        right_str = sphaira::utils::formatSizeStorage(static_cast<u64>(snap.speed)) + "/s";
+        if (snap.size > snap.offset) {
+            right_str += "  ·  ETA " + sphaira::ui::ProgressBox::FormatEta(snap.size - snap.offset, snap.speed);
+        }
+    }
+    DrawText(vg, x + w - 24.0f, y + 148.0f, 15.0f, theme::TextMuted(), right_str.c_str(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+
+    m_progress_cancel_rect = Rect{x + w - 164.0f, y + h - 54.0f, 140.0f, 36.0f};
+    DrawButton(vg, m_progress_cancel_rect, nox::i18n::Get("Cancel").c_str(), ButtonStyle::Danger, true);
+}
+
+void Shell::DrawToast(NVGcontext* vg) {
+    const u64 now = armTicksToNs(armGetSystemTick());
+    if (m_toast_text.empty() || now >= m_toast_until_ns) {
+        return;
+    }
+    nvgFontFace(vg, "Standard");
+    nvgFontSize(vg, 16.0f);
+    const float tw = nvgTextBounds(vg, 0, 0, m_toast_text.c_str(), nullptr, nullptr);
+    const float bw = std::min(560.0f, tw + 32.0f);
+    const float bh = 36.0f;
+    const float bx = theme::SCREEN_W - theme::PAD_X - bw;
+    const float by = theme::SCREEN_H - theme::FOOTER_H - bh - 12.0f;
+
+    DrawRectFill(vg, bx, by, bw, bh, theme::CardBg());
+    DrawRectStroke(vg, bx, by, bw, bh, 2.0f, theme::Accent());
+    DrawTextTruncated(vg, bx + 16.0f, by + bh * 0.5f, bw - 32.0f, 16.0f, theme::Text(), m_toast_text);
+}
+
+} // namespace nox::ui

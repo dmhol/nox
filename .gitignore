@@ -1,0 +1,10 @@
+build/
+build-*/
+refs/
+.idea/
+.vscode/
+.DS_Store
+*.nro
+*.nacp
+*.elf
+*.map
