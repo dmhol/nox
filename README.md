@@ -1,6 +1,6 @@
 # Nox
 
-Minimalist Nintendo Switch homebrew utility hub in **Hekate Nyx** style, designed to replace `/hbmenu.nro` (Sphaira / Kefir Hub) alongside **Onyx Shell** or stock HOME Menu.
+All-in-one Nintendo Switch homebrew hub: launcher, files, MTP, FTP, and updates.
 
 ## Features
 
