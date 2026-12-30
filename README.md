@@ -2,58 +2,34 @@
 
 All-in-one Nintendo Switch homebrew hub: launcher, files, MTP, FTP, and updates.
 
-## Features
+## What's inside
 
-- **Apps** — 5×2 square `.nro` launcher (`/switch`), embedded NRO icons, 3 / 4 CPU core selector (when launched from Nox Forwarder), 32-bit `.nro` (`hbl32`) support, and HOME Menu forwarder generator.
-- **Files** — Dual-source file manager (`microSD` + USB HDD `ums0:/` via `libusbhsfs` FAT/exFAT/NTFS) with copy, move, paste, rename, mkdir, delete, ZIP extraction, `.nro` launch, and direct `NSP / NSZ / XCI / XCZ` installation via **YATI** with microSD / Switch NAND prompt.
-- **USB MTP** — Auto-starts on launch (`libhaze`), connects automatically when USB cable is plugged in, and exposes 3 drives on PC: `microSD`, `Install (SD)`, and `Install (NAND)` with live streaming installation overlay.
-- **FTP** — Auto-starts on launch (`ftpsrv`) with SD card access and `/install` streaming endpoint (configurable target: microSD or Switch NAND; optional `/config/ftpsrv/config.ini`, anonymous on port `5000` by default).
-- **Atmosphère** — Checks installed version via `exosphere`, downloads official `Atmosphere-NX/Atmosphere` release + `fusee.bin`, preserves user configs (`atmosphere/config/*.ini`, `atmosphere/hosts/*`, `exosphere.ini`, `bootloader/hekate_ipl.ini`), and offers safe forced reboot.
-- **Options** — Nox Self-Updater (atomic swap over running `.nro`), `Install Nox Forwarder` (3 or 4 CPU cores), default install target, auto-start toggles, English / Українська language switch, USB HDD read-only toggle, and Console Reboot.
+- **Apps** — Clean 5×2 `.nro` launcher with custom folders, 3/4 CPU core switching, 32-bit homebrew support (`hbl32`), and HOME Menu forwarder creation.
+- **Files** — microSD and USB drive (`FAT / exFAT / NTFS`) file manager with ZIP extraction and direct `NSP / NSZ / XCI / XCZ` installation to microSD or Switch NAND.
+- **USB MTP** — Connects automatically over USB and exposes `microSD`, `Install (SD)`, and `Install (NAND)` drives on your PC.
+- **FTP** — Starts on launch with microSD access and an `/install` folder for network game installs (anonymous on port `5000` by default, configurable via `/config/ftpsrv/config.ini`).
+- **Atmosphère** — Checks your installed version and updates official Atmosphère + `fusee.bin` while keeping your config and hosts files intact.
+- **Options** — Built-in Nox self-updater, Nox forwarder installer, English / Ukrainian UI, storage & auto-start settings, and console reboot.
 
-## Modular Architecture
+Full gamepad and touchscreen support throughout.
 
-```
-src/
-  engine/    # Isolated low-level Switch engine (YATI, owo/hbl, fs, curl, minizip, nro)
-  core/      # Pure services (Settings, i18n, StorageService, ProgressBox, StreamRing, Reboot, logic)
-  ui/        # Custom Hekate Nyx NanoVG + deko3d shell, input, flat widgets
-  features/  # 6 independent FeatureModule tabs (apps, files, mtp, ftp, atmosphere, options)
-```
+## Install
 
-Optional modules can be toggled independently via CMake cache options:
-- `-DNOX_ENABLE_MTP=ON|OFF`
-- `-DNOX_ENABLE_FTP=ON|OFF`
-- `-DNOX_ENABLE_USB_HDD=ON|OFF`
-- `-DNOX_ENABLE_FORWARDER=ON|OFF`
+Download `nox.nro` from [Releases](https://github.com/dmhol/nox/releases) and copy it to:
 
-## Building
+- `sdmc:/switch/nox/nox.nro` — to launch from your homebrew menu
+- `sdmc:/hbmenu.nro` — to use Nox as your default homebrew menu
 
-Requires Docker (uses `devkitpro/devkita64`):
+## Build
+
+Requires Docker:
 
 ```bash
-# Fast development build (no LTO)
-./tools/nro-builder/build.sh Dev
-
-# Optimized release build (LTO + MinSizeRel)
 ./tools/nro-builder/build.sh Release
 ```
 
-Output binaries:
-- `build/Release/nox.nro`
-- `build/Release/switch/nox/nox.nro`
+The built binary will be at `build/Release/nox.nro`.
 
-## Self-Updater Configuration
+## Credits
 
-Set your GitHub owner and repository in [`src/app_config.hpp`](src/app_config.hpp):
-
-```cpp
-inline constexpr const char* SELF_GITHUB_OWNER = "dmhol";
-inline constexpr const char* SELF_GITHUB_REPO  = "nox";
-```
-
-## Host Logic Tests
-
-```bash
-clang++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/test_nox_logic.cpp -o /tmp/test_nox_logic && /tmp/test_nox_logic
-```
+Built with [devkitPro](https://devkitpro.org/) and open-source components from [Sphaira](https://github.com/ITotalJustice/sphaira) (YATI / forwarder engine), [ftpsrv](https://github.com/ITotalJustice/ftpsrv), [libhaze](https://github.com/R-YaTian/libhaze), [libusbhsfs](https://github.com/DarkMatterCore/libusbhsfs), and [nx-hbloader](https://github.com/switchbrew/nx-hbloader).
