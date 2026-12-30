@@ -128,6 +128,10 @@ if (NOX_ENABLE_FTP)
     target_compile_definitions(nox PRIVATE NOX_ENABLE_FTP=1 ENABLE_FTPSRV=1)
 endif()
 
+if (NOX_ENABLE_MTP AND NOX_ENABLE_FTP)
+    target_sources(nox PRIVATE src/features/transfers/transfers_module.cpp)
+endif()
+
 if (NOX_ENABLE_USB_HDD)
     target_compile_definitions(nox PRIVATE NOX_ENABLE_USB_HDD=1 ENABLE_LIBUSBHSFS=1)
 endif()
@@ -266,6 +270,10 @@ if (NOX_ENABLE_FTP)
         COMMAND ${CMAKE_COMMAND}
             -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
             -DPATCH=${CMAKE_SOURCE_DIR}/cmake/patches/ftpsrv-bis-storage.patch
+            -P ${CMAKE_SOURCE_DIR}/cmake/apply_patch.cmake
+        COMMAND ${CMAKE_COMMAND}
+            -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+            -DPATCH=${CMAKE_SOURCE_DIR}/cmake/patches/ftpsrv-socket-fd0.patch
             -P ${CMAKE_SOURCE_DIR}/cmake/apply_patch.cmake
     )
     list(APPEND NOX_FETCH_LIST ftpsrv)

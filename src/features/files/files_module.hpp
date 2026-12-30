@@ -15,6 +15,9 @@ public:
 
     void OnEnter(Services& svc) override;
 
+    // Safe to call from the UI thread at any time; the listing is rescanned on the next Update().
+    void RequestRescan() { m_rescan_pending = true; }
+
     void Update(const ui::InputState& in, const Rect& area, Services& svc) override;
     void Draw(NVGcontext* vg, const Rect& area, Services& svc) override;
     std::vector<HintItem> GetHints(const Services& svc) const override;
@@ -54,6 +57,7 @@ private:
     void StartPaste(Services& svc);
     std::string JoinPath(const std::string& dir, const std::string& name) const;
 
+    bool m_rescan_pending{false};
     bool m_using_sd{true};
     int m_usb_index{0};
     std::vector<UsbDrive> m_usb_drives{};

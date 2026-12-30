@@ -41,6 +41,7 @@ Result CopyTreeRecursive(sphaira::ui::ProgressBox* pbox, fs::Fs* src_fs, fs::Fs*
 } // namespace
 
 void FilesModule::OnEnter(Services& svc) {
+    m_rescan_pending = false;
     RefreshDrives(svc);
     ScanDir();
 }
@@ -409,6 +410,12 @@ void FilesModule::OpenActionsModal(Services& svc) {
 }
 
 void FilesModule::Update(const ui::InputState& in, const Rect& /*area*/, Services& svc) {
+    if (m_rescan_pending) {
+        m_rescan_pending = false;
+        RefreshDrives(svc);
+        ScanDir();
+    }
+
     if (in.PressedOnce(HidNpadButton_Y)) {
         RefreshDrives(svc);
         if (m_using_sd) {

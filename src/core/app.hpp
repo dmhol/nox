@@ -14,7 +14,7 @@
 
 namespace nox {
 
-namespace features { class AppsModule; }
+namespace features { class AppsModule; class FilesModule; }
 
 class NoxApp {
 public:
@@ -39,6 +39,7 @@ private:
     ui::InputManager m_input{};
     std::unique_ptr<ui::Shell> m_shell{};
     features::AppsModule* m_apps_mod{nullptr};
+    features::FilesModule* m_files_mod{nullptr};
 
     dk::UniqueDevice m_device{};
     dk::UniqueQueue m_queue{};

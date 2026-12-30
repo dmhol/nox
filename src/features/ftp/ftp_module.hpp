@@ -8,6 +8,10 @@ namespace nox::features {
 
 class FtpModule final : public FeatureModule {
 public:
+    enum class StorageShortcut { X, Y };
+
+    explicit FtpModule(StorageShortcut storage_shortcut = StorageShortcut::X) : m_storage_shortcut{storage_shortcut} {}
+
     const char* Id() const override { return "ftp"; }
     const char* TitleKey() const override { return "FTP"; }
 
@@ -25,6 +29,7 @@ private:
     void StopServer();
     void RefreshIpCache(bool force = false);
 
+    const StorageShortcut m_storage_shortcut;
     Services* m_svc{nullptr};
     bool m_running{false};
     StreamInstallSession m_installer{};

@@ -59,6 +59,7 @@ struct Services {
     std::function<void(const std::string& path, sphaira::CpuCoreMode cores)> launch_nro;
     std::function<void(const std::string& path, sphaira::CpuCoreMode cores, bool to_sd)> install_forwarder;
     std::function<void()> refresh_apps;
+    std::function<void()> refresh_files;
     std::function<void()> refresh_space;
 
     // Thread-safe queue for background services (MTP/FTP/curl) to run callbacks on the UI thread.

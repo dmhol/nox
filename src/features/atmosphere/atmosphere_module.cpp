@@ -711,12 +711,12 @@ void AtmosphereModule::Draw(NVGcontext* vg, const Rect& area, Services& /*svc*/)
     ui::DrawLine(vg, area.x + 20.0f, ny + 44.0f, area.x + area.w - 20.0f, ny + 44.0f, 1.0f, theme::Divider());
 
     m_notes_rect = Rect{area.x + 20.0f, ny + 52.0f, area.w - 50.0f, nh - 64.0f};
-    const std::string& notes = st.release_notes.empty() ? st.status_text : st.release_notes;
+    const bool has_release_notes = !st.release_notes.empty();
+    const std::string& notes = has_release_notes ? st.release_notes : st.status_text;
 
     nvgSave(vg);
     nvgScissor(vg, m_notes_rect.x, m_notes_rect.y, m_notes_rect.w, m_notes_rect.h);
-    if (ui::DefaultFontId() >= 0) nvgFontFaceId(vg, ui::DefaultFontId());
-    else nvgFontFace(vg, "Standard");
+    ui::BindTextFont(vg, has_release_notes ? ui::TextFont::Monospace : ui::TextFont::Standard);
     nvgFontSize(vg, 15.0f);
     nvgTextLineHeight(vg, 1.35f);
     nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);

@@ -142,7 +142,7 @@ void OptionsModule::Draw(NVGcontext* vg, const Rect& area, Services& svc) {
         const bool focused = (i == m_selected);
         if (focused) {
             ui::DrawRectFill(vg, rr.x + 1.0f, rr.y + 1.0f, rr.w - 2.0f, rr.h - 2.0f, theme::AccentBg());
-            ui::DrawRectFill(vg, rr.x + 1.0f, rr.y + 1.0f, 3.0f, rr.h - 2.0f, theme::Accent());
+            ui::DrawFocusFrame(vg, rr.x + 1.0f, rr.y + 1.0f, rr.w - 2.0f, rr.h - 2.0f, false, 0);
         } else if (i > 0 && (i - 1) != m_selected) {
             ui::DrawLine(vg, rr.x + 18.0f, rr.y, rr.x + rr.w - 18.0f, rr.y, 1.0f, theme::Divider());
         }

@@ -26,8 +26,7 @@ struct HintItem {
     std::string label;
 };
 
-// Every top-level tab in Nox implements this modular contract.
-// Modules never reference each other directly; all shared capabilities come via Services&.
+// Tabs and their child views share the same lifecycle and access common services via Services&.
 class FeatureModule {
 public:
     virtual ~FeatureModule() = default;

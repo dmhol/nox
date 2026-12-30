@@ -7,12 +7,49 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
 
 namespace nox::features {
 namespace {
+
+constexpr int VISIBLE_ROWS = 3;
+constexpr float CARD_GAP = 18.0f;
+constexpr float NAME_H = 30.0f;
+constexpr float ICON_INSET = 8.0f;
+
+struct GridLayout {
+    Rect first_card;
+    int columns;
+
+    Rect CardRect(int index) const {
+        return {
+            first_card.x + (index % columns) * (first_card.w + CARD_GAP),
+            first_card.y + (index / columns) * (first_card.h + CARD_GAP),
+            first_card.w,
+            first_card.h,
+        };
+    }
+};
+
+GridLayout MakeGridLayout(const Rect& area) {
+    const float row_gaps = CARD_GAP * (VISIBLE_ROWS - 1);
+    const float max_card_h = (area.h - row_gaps) / VISIBLE_ROWS;
+    const float card_w = std::floor(std::min(area.w, max_card_h - NAME_H));
+    const float card_h = card_w + NAME_H;
+    const int columns = std::max(1, static_cast<int>((area.w + CARD_GAP) / (card_w + CARD_GAP)));
+    const float grid_w = columns * (card_w + CARD_GAP) - CARD_GAP;
+    const float grid_h = VISIBLE_ROWS * (card_h + CARD_GAP) - CARD_GAP;
+    const Rect first_card{
+        area.x + (area.w - grid_w) * 0.5f,
+        area.y + (area.h - grid_h) * 0.5f,
+        card_w,
+        card_h,
+    };
+    return {first_card, columns};
+}
 
 std::string MakeFallbackCode(const std::string& name) {
     std::string out;
@@ -98,7 +135,7 @@ std::string AppsModule::TabTitleOverride(const Services& /*svc*/) const {
     if (m_open_folder.empty()) {
         return {};
     }
-    return std::string{i18n::Tr("Apps")} + " / " + m_open_folder;
+    return std::string{i18n::Tr(TitleKey())} + " / " + m_open_folder;
 }
 
 void AppsModule::OnAppStart(Services& /*svc*/) {
@@ -221,8 +258,40 @@ void AppsModule::RebuildView(const Services& svc) {
     if (m_selected >= n) {
         m_selected = std::max(0, n - 1);
     }
-    const int max_scroll = std::max(0, ((n + COLS - 1) / COLS) - VISIBLE_ROWS);
-    m_scroll_row = std::clamp(m_scroll_row, 0, max_scroll);
+    m_card_hits.clear();
+}
+
+void AppsModule::KeepSelectionVisible(int columns) {
+    const int selected_row = m_selected / columns;
+    const int row_count = (static_cast<int>(m_slots.size()) + columns - 1) / columns;
+    const int min_scroll = std::max(0, selected_row - VISIBLE_ROWS + 1);
+    const int max_scroll = std::min(selected_row, std::max(0, row_count - VISIBLE_ROWS));
+    m_scroll_row = std::clamp(m_scroll_row, min_scroll, max_scroll);
+}
+
+void AppsModule::TrimIconCache(NVGcontext* vg, int first_visible, int end_visible) {
+    if (!vg) {
+        return;
+    }
+
+    constexpr int ICON_CACHE_MARGIN = 20;
+    const int keep_begin = std::max(0, first_visible - ICON_CACHE_MARGIN);
+    const int keep_end = std::min(static_cast<int>(m_slots.size()), end_visible + ICON_CACHE_MARGIN);
+    std::vector<uint8_t> keep(m_all_apps.size(), 0);
+    for (int i = keep_begin; i < keep_end; ++i) {
+        const auto& slot = m_slots[i];
+        if (slot.kind == SlotKind::App && slot.app_index >= 0) {
+            keep[slot.app_index] = 1;
+        }
+    }
+    for (size_t i = 0; i < m_all_apps.size(); ++i) {
+        auto& item = m_all_apps[i];
+        if (!keep[i] && item.nvg_image > 0) {
+            nvgDeleteImage(vg, item.nvg_image);
+            item.nvg_image = 0;
+            item.icon_tried = false;
+        }
+    }
 }
 
 void AppsModule::EnsureIconLoaded(NVGcontext* vg, AppItem& item) {
@@ -455,7 +524,7 @@ void AppsModule::OpenAppModal(Services& svc, int app_idx) {
     svc.open_modal(std::move(req));
 }
 
-void AppsModule::Update(const ui::InputState& in, const Rect& /*area*/, Services& svc) {
+void AppsModule::Update(const ui::InputState& in, const Rect& area, Services& svc) {
     if (in.PressedOnce(HidNpadButton_Minus)) {
         Scan(svc);
         svc.toast(i18n::Get("Refresh"));
@@ -475,22 +544,18 @@ void AppsModule::Update(const ui::InputState& in, const Rect& /*area*/, Services
         return;
     }
 
+    const int columns = MakeGridLayout(area).columns;
     if (in.Pressed(HidNpadButton_Right) && m_selected + 1 < n) {
         ++m_selected;
     } else if (in.Pressed(HidNpadButton_Left) && m_selected > 0) {
         --m_selected;
     } else if (in.Pressed(HidNpadButton_Down)) {
-        m_selected = std::min(n - 1, m_selected + COLS);
+        m_selected = std::min(n - 1, m_selected + columns);
     } else if (in.Pressed(HidNpadButton_Up)) {
-        m_selected = std::max(0, m_selected - COLS);
+        m_selected = std::max(0, m_selected - columns);
     }
 
-    const int row = m_selected / COLS;
-    if (row < m_scroll_row) {
-        m_scroll_row = row;
-    } else if (row >= m_scroll_row + VISIBLE_ROWS) {
-        m_scroll_row = row - VISIBLE_ROWS + 1;
-    }
+    KeepSelectionVisible(columns);
 
     if (in.PressedOnce(HidNpadButton_A)) {
         ActivateSlot(svc, m_selected);
@@ -509,16 +574,12 @@ void AppsModule::Update(const ui::InputState& in, const Rect& /*area*/, Services
     }
 
     if (in.touch_tap) {
-        const int first_idx = m_scroll_row * COLS;
-        for (size_t k = 0; k < m_card_rects.size(); ++k) {
-            if (m_card_rects[k].Contains(in.touch_x, in.touch_y)) {
-                const int idx = first_idx + static_cast<int>(k);
-                if (idx < n) {
-                    if (m_selected == idx) {
-                        ActivateSlot(svc, idx);
-                    } else {
-                        m_selected = idx;
-                    }
+        for (const auto& [rect, slot_index] : m_card_hits) {
+            if (rect.Contains(in.touch_x, in.touch_y)) {
+                if (m_selected == slot_index) {
+                    ActivateSlot(svc, slot_index);
+                } else {
+                    m_selected = slot_index;
                 }
                 return;
             }
@@ -527,7 +588,7 @@ void AppsModule::Update(const ui::InputState& in, const Rect& /*area*/, Services
 }
 
 void AppsModule::Draw(NVGcontext* vg, const Rect& area, Services& /*svc*/) {
-    m_card_rects.clear();
+    m_card_hits.clear();
     if (m_slots.empty()) {
         ui::DrawText(vg, area.x + area.w * 0.5f, area.y + area.h * 0.5f, 20.0f,
                      theme::TextMuted(), i18n::Tr("No homebrew apps found in /switch"),
@@ -535,78 +596,35 @@ void AppsModule::Draw(NVGcontext* vg, const Rect& area, Services& /*svc*/) {
         return;
     }
 
-    // Evict GPU textures not referenced within ±4 rows of visible slots to keep VRAM bounded
-    if (vg) {
-        const int keep_min = std::max(0, (m_scroll_row - 4) * COLS);
-        const int keep_max = std::min(static_cast<int>(m_slots.size()), (m_scroll_row + VISIBLE_ROWS + 4) * COLS);
-        std::vector<uint8_t> keep(m_all_apps.size(), 0);
-        for (int i = keep_min; i < keep_max; ++i) {
-            if (m_slots[i].kind == SlotKind::App && m_slots[i].app_index >= 0) {
-                keep[m_slots[i].app_index] = 1;
-            }
-        }
-        for (size_t i = 0; i < m_all_apps.size(); ++i) {
-            if (!keep[i] && m_all_apps[i].nvg_image > 0) {
-                nvgDeleteImage(vg, m_all_apps[i].nvg_image);
-                m_all_apps[i].nvg_image = 0;
-                m_all_apps[i].icon_tried = false;
-            }
-        }
-    }
+    const GridLayout grid = MakeGridLayout(area);
+    KeepSelectionVisible(grid.columns);
+    const int first_slot = m_scroll_row * grid.columns;
+    const int end_slot = std::min(static_cast<int>(m_slots.size()), first_slot + VISIBLE_ROWS * grid.columns);
+    TrimIconCache(vg, first_slot, end_slot);
 
-    // 5x2 clean Hekate Nyx grid
-    constexpr float GAP_X = 18.0f;
-    constexpr float GAP_Y = 18.0f;
-    constexpr float NAME_H = 38.0f;
-    const float card_w = (area.w - GAP_X * (COLS - 1)) / static_cast<float>(COLS);
-    const float max_card_h = (area.h - GAP_Y * (VISIBLE_ROWS - 1)) / static_cast<float>(VISIBLE_ROWS);
-    const float art_size = std::min(card_w, max_card_h - NAME_H);
-    const float card_h = art_size + NAME_H;
-    const float total_grid_w = COLS * card_w + (COLS - 1) * GAP_X;
-    const float start_x = area.x + (area.w - total_grid_w) * 0.5f;
-    const float start_y = area.y + (area.h - (VISIBLE_ROWS * card_h + GAP_Y)) * 0.5f;
+    const float art_size = grid.first_card.w - 2.0f * ICON_INSET;
+    bool loaded_icon = false;
 
-    const int first_idx = m_scroll_row * COLS;
-    const int max_vis = VISIBLE_ROWS * COLS;
-    int icons_loaded_this_frame = 0;
-    bool has_focused_rect = false;
-    Rect focused_rect{};
+    for (int slot_index = first_slot; slot_index < end_slot; ++slot_index) {
+        const auto& slot = m_slots[slot_index];
+        const Rect cr = grid.CardRect(slot_index - first_slot);
+        m_card_hits.push_back({cr, slot_index});
 
-    for (int k = 0; k < max_vis; ++k) {
-        const int idx = first_idx + k;
-        if (idx >= static_cast<int>(m_slots.size())) {
-            break;
-        }
-        const auto& slot = m_slots[idx];
-
-        const int c = k % COLS;
-        const int r = k / COLS;
-        const float cx = start_x + c * (card_w + GAP_X);
-        const float cy = start_y + r * (card_h + GAP_Y);
-        const Rect cr{cx, cy, card_w, card_h};
-        m_card_rects.push_back(cr);
-
-        const bool focused = (idx == m_selected);
-        ui::DrawRectFill(vg, cr.x, cr.y, cr.w, cr.h, focused ? theme::CardHover() : theme::CardBg());
-
-        const float ax = cr.x + (cr.w - art_size) * 0.5f;
-        const float ay = cr.y;
-
+        const bool focused = slot_index == m_selected;
+        const float ax = cr.x + ICON_INSET;
+        const float ay = cr.y + ICON_INSET;
+        std::string_view label;
         if (slot.kind == SlotKind::Folder) {
             DrawFolderArt(vg, ax, ay, art_size, slot.count_str.c_str());
-            ui::DrawTextTruncated(vg, cr.x + cr.w * 0.5f, cr.y + art_size + NAME_H * 0.5f,
-                                  cr.w - 14.0f, 16.0f, theme::Text(), slot.folder_name,
-                                  NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+            label = slot.folder_name;
         } else if (slot.kind == SlotKind::Back) {
             DrawBackArt(vg, ax, ay, art_size);
-            ui::DrawTextTruncated(vg, cr.x + cr.w * 0.5f, cr.y + art_size + NAME_H * 0.5f,
-                                  cr.w - 14.0f, 16.0f, theme::TextTab(), i18n::Tr("Back"),
-                                  NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+            label = i18n::Tr("Back");
         } else {
             auto& item = m_all_apps[slot.app_index];
-            if (!item.icon_tried && icons_loaded_this_frame < 1) {
+            if (!item.icon_tried && !loaded_icon) {
                 EnsureIconLoaded(vg, item);
-                ++icons_loaded_this_frame;
+                loaded_icon = true;
             }
 
             ui::DrawRectFill(vg, ax, ay, art_size, art_size, theme::ArtBg());
@@ -621,21 +639,15 @@ void AppsModule::Draw(NVGcontext* vg, const Rect& area, Services& /*svc*/) {
                              theme::Accent(), item.fallback_code.c_str(), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
             }
 
-            ui::DrawTextTruncated(vg, cr.x + cr.w * 0.5f, cr.y + art_size + NAME_H * 0.5f,
-                                  cr.w - 14.0f, 16.0f, theme::Text(), item.entry.GetName(),
-                                  NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+            label = item.entry.GetName();
         }
+        const float label_y = cr.y + cr.w + NAME_H * 0.5f;
+        ui::DrawTextTruncated(vg, cr.x + cr.w * 0.5f, label_y, cr.w - 14.0f, 16.0f,
+                              focused ? theme::Text() : theme::TextTab(), label, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 
         if (focused) {
-            has_focused_rect = true;
-            focused_rect = cr;
-        } else {
-            ui::DrawRectStroke(vg, cr.x, cr.y, cr.w, cr.h, 1.0f, theme::Border());
+            ui::DrawFocusFrame(vg, ax, ay, art_size, art_size, true, 0);
         }
-    }
-
-    if (has_focused_rect) {
-        ui::DrawFocusFrame(vg, focused_rect.x, focused_rect.y, focused_rect.w, focused_rect.h, true);
     }
 }
 

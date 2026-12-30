@@ -16,6 +16,9 @@
 #include "features/ftp/ftp_module.hpp"
 #include "features/atmosphere/atmosphere_module.hpp"
 #include "features/options/options_module.hpp"
+#if defined(NOX_ENABLE_MTP) && defined(NOX_ENABLE_FTP)
+#include "features/transfers/transfers_module.hpp"
+#endif
 
 #include <nanovg_dk.h>
 #include <cstring>
@@ -86,11 +89,14 @@ NoxApp::NoxApp(const char* argv0) {
     auto apps_mod = std::make_unique<features::AppsModule>();
     m_apps_mod = apps_mod.get();
     m_shell->RegisterModule(std::move(apps_mod));
-    m_shell->RegisterModule(std::make_unique<features::FilesModule>());
-#ifdef NOX_ENABLE_MTP
+    auto files_mod = std::make_unique<features::FilesModule>();
+    m_files_mod = files_mod.get();
+    m_shell->RegisterModule(std::move(files_mod));
+#if defined(NOX_ENABLE_MTP) && defined(NOX_ENABLE_FTP)
+    m_shell->RegisterModule(std::make_unique<features::TransfersModule>());
+#elif defined(NOX_ENABLE_MTP)
     m_shell->RegisterModule(std::make_unique<features::MtpModule>());
-#endif
-#ifdef NOX_ENABLE_FTP
+#elif defined(NOX_ENABLE_FTP)
     m_shell->RegisterModule(std::make_unique<features::FtpModule>());
 #endif
     m_shell->RegisterModule(std::make_unique<features::AtmosphereModule>());
@@ -152,6 +158,11 @@ void NoxApp::WireServices() {
     m_svc.refresh_apps = [this]() {
         if (m_apps_mod) {
             m_apps_mod->RequestRescan();
+        }
+    };
+    m_svc.refresh_files = [this]() {
+        if (m_files_mod) {
+            m_files_mod->RequestRescan();
         }
     };
     m_svc.refresh_space = [this]() {
@@ -242,13 +253,38 @@ void NoxApp::InitGraphics() {
 
     // Load Switch system fonts (includes full Latin + Cyrillic/Ukrainian + NintendoExt symbols)
     PlFontData font_std{}, font_ext{};
+    int std_id = -1;
+    int ext_id = -1;
     if (R_SUCCEEDED(plGetSharedFontByType(&font_std, PlSharedFontType_Standard))) {
-        const int std_id = nvgCreateFontMem(m_vg, "Standard", static_cast<unsigned char*>(font_std.address), font_std.size, 0);
-        ui::SetDefaultFontId(std_id);
+        std_id = nvgCreateFontMem(m_vg, "Standard", static_cast<unsigned char*>(font_std.address), font_std.size, 0);
         if (R_SUCCEEDED(plGetSharedFontByType(&font_ext, PlSharedFontType_NintendoExt))) {
-            const int ext_id = nvgCreateFontMem(m_vg, "Extended", static_cast<unsigned char*>(font_ext.address), font_ext.size, 0);
-            nvgAddFallbackFontId(m_vg, std_id, ext_id);
+            ext_id = nvgCreateFontMem(m_vg, "Extended", static_cast<unsigned char*>(font_ext.address), font_ext.size, 0);
         }
+    }
+    nvgAddFallbackFontId(m_vg, std_id, ext_id);
+
+    static constexpr unsigned char monospace_font[] = {
+        #embed <fonts/JetBrainsMono-Regular.ttf>
+    };
+    const int mono_id = nvgCreateFontMem(m_vg, "Monospace", const_cast<unsigned char*>(monospace_font),
+                                        sizeof(monospace_font), 0);
+
+    static constexpr unsigned char navigation_font[] = {
+        #embed <fonts/Onest-Medium.ttf>
+    };
+    const int nav_id = nvgCreateFontMem(m_vg, "Navigation", const_cast<unsigned char*>(navigation_font),
+                                       sizeof(navigation_font), 0);
+
+    static constexpr unsigned char navigation_emphasis_font[] = {
+        #embed <fonts/Onest-SemiBold.ttf>
+    };
+    const int nav_emphasis_id = nvgCreateFontMem(m_vg, "NavigationEmphasis",
+                                                const_cast<unsigned char*>(navigation_emphasis_font),
+                                                sizeof(navigation_emphasis_font), 0);
+    ui::SetTextFontIds(std_id, mono_id, nav_id, nav_emphasis_id);
+    for (const int id : {mono_id, nav_id, nav_emphasis_id}) {
+        nvgAddFallbackFontId(m_vg, id, std_id);
+        nvgAddFallbackFontId(m_vg, id, ext_id);
     }
 }
 

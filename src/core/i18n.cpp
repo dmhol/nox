@@ -10,8 +10,7 @@ const std::unordered_map<std::string_view, const char*> UK_MAP = {
     // Tabs
     {"Apps", "Апки"},
     {"Files", "Файли"},
-    {"USB MTP", "USB MTP"},
-    {"FTP", "FTP"},
+    {"Transfers", "Передача"},
     {"Atmosphère", "Atmosphère"},
     {"Updates", "Оновлення"},
     {"Options", "Опції"},
@@ -37,6 +36,7 @@ const std::unordered_map<std::string_view, const char*> UK_MAP = {
     {"Install", "Встановити"},
     {"Update", "Оновити"},
     {"Scroll", "Гортати"},
+    {"Working...", "Виконується..."},
 
     // Top / Bottom status
     {"Full RAM", "Full RAM"},

@@ -229,10 +229,14 @@ void FtpLogCallback(enum FTP_API_LOG_TYPE /*type*/, const char* msg) {
 }
 
 void FtpFileChangeCallback(const char* path) {
-    if (!path || !g_ftp_svc || !logic::EndsWithIC(path, ".nro")) return;
+    if (!path || !g_ftp_svc) return;
     auto* svc = g_ftp_svc;
-    svc->PostUi([svc]() {
-        if (svc->refresh_apps) svc->refresh_apps();
+    const bool is_nro = logic::EndsWithIC(path, ".nro");
+    // Runs on the FTP thread: hop to the UI thread. Any change refreshes the Files listing
+    // (repeated requests coalesce into one rescan); only .nro changes rescan the Apps tab.
+    svc->PostUi([svc, is_nro]() {
+        if (svc->refresh_files) svc->refresh_files();
+        if (is_nro && svc->refresh_apps) svc->refresh_apps();
     });
 }
 
@@ -412,10 +416,11 @@ void FtpModule::RefreshIpCache(bool force) {
 }
 
 void FtpModule::Update(const ui::InputState& in, const Rect& /*area*/, Services& svc) {
+    const auto storage_button = m_storage_shortcut == StorageShortcut::Y ? HidNpadButton_Y : HidNpadButton_X;
     if (in.PressedOnce(HidNpadButton_A)) {
         if (m_running) StopServer();
         else StartServer(svc);
-    } else if (in.PressedOnce(HidNpadButton_Left) || in.PressedOnce(HidNpadButton_Right) || in.PressedOnce(HidNpadButton_X)) {
+    } else if (in.PressedOnce(HidNpadButton_Left | HidNpadButton_Right | storage_button)) {
         svc.settings.install_sd = !svc.settings.install_sd;
         svc.settings.Save();
         svc.SyncYatiOptions();
@@ -511,7 +516,7 @@ std::vector<HintItem> FtpModule::GetHints(const Services& /*svc*/) const {
     return {
         {"L/R", i18n::Get("Tabs")},
         {"A",   m_running ? i18n::Get("Disable FTP") : i18n::Get("Enable FTP")},
-        {"X",   i18n::Get("/install target storage")},
+        {m_storage_shortcut == StorageShortcut::Y ? "Y" : "X", i18n::Get("/install target storage")},
         {"+",   i18n::Get("Exit")},
     };
 }

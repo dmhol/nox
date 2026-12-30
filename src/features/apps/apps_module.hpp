@@ -46,9 +46,16 @@ private:
         std::string count_str{};
     };
 
+    struct CardHit {
+        Rect rect;
+        int slot_index;
+    };
+
     void Scan(Services& svc);
     void RebuildView(const Services& svc);
+    void KeepSelectionVisible(int columns);
     void FreeIcons(NVGcontext* vg);
+    void TrimIconCache(NVGcontext* vg, int first_visible, int end_visible);
     void EnsureIconLoaded(NVGcontext* vg, AppItem& item);
 
     void ActivateSlot(Services& svc, int slot_idx);
@@ -60,9 +67,6 @@ private:
     void OpenMoveToFolderModal(Services& svc, int app_idx);
     void PromptForwarderStorage(Services& svc, const AppItem& item, sphaira::CpuCoreMode cores);
 
-    static constexpr int COLS = 5;
-    static constexpr int VISIBLE_ROWS = 2;
-
     std::vector<AppItem> m_all_apps{};
     std::vector<Slot> m_slots{};
     std::string m_open_folder{};
@@ -71,7 +75,7 @@ private:
     int m_root_selected{0};
     int m_root_scroll_row{0};
     bool m_needs_scan{true};
-    std::vector<Rect> m_card_rects{};
+    std::vector<CardHit> m_card_hits{};
 };
 
 } // namespace nox::features

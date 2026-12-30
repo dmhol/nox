@@ -34,9 +34,14 @@ private:
     void UpdateStatusCache();
     void UpdateModal(const InputState& in);
     void DrawModal(NVGcontext* vg);
+    void ResetIdleTimer(u64 now_ns);
+    bool UpdateIdleScreen(const InputState& in, u64 now_ns);
+    void DrawIdleScreen(NVGcontext* vg, u64 elapsed_ns);
     void UpdateProgress(const InputState& in);
-    void DrawProgress(NVGcontext* vg);
+    void DrawProgress(NVGcontext* vg, u64 elapsed_ns);
     void DrawTopBar(NVGcontext* vg);
+    float DrawTopStatus(NVGcontext* vg);
+    void LayoutTopTabs(float status_left);
     void DrawFooter(NVGcontext* vg);
     void DrawToast(NVGcontext* vg);
 
@@ -56,6 +61,11 @@ private:
 
     std::unique_ptr<sphaira::ui::ProgressBox> m_progress{};
     Rect m_progress_cancel_rect{};
+    u64 m_progress_started_ns{0};
+
+    u64 m_idle_deadline_ns{0};
+    std::optional<u64> m_idle_started_ns{};
+    bool m_waiting_for_wake_release{false};
 
     std::string m_toast_text{};
     u64 m_toast_until_ns{0};
@@ -73,6 +83,8 @@ private:
         std::string key{};
     };
 
+    Rect m_previous_tab_rect{};
+    Rect m_next_tab_rect{};
     std::vector<Rect> m_tab_rects{};
     std::vector<std::string> m_tab_labels{};
     std::vector<FooterHit> m_footer_hits{};
