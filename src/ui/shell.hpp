@@ -47,6 +47,12 @@ private:
     std::optional<ModalRequest> m_modal{};
     int m_modal_sel{0};
     std::vector<Rect> m_modal_btn_rects{};
+    Rect m_modal_body_rect{};
+    float m_modal_scroll_y{0.0f};
+    float m_modal_max_scroll{0.0f};
+    bool m_modal_wide{false};
+    bool m_modal_touch_scrolling{false};
+    float m_modal_touch_last_y{0.0f};
 
     std::unique_ptr<sphaira::ui::ProgressBox> m_progress{};
     Rect m_progress_cancel_rect{};

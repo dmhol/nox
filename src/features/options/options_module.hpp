@@ -1,7 +1,6 @@
 #pragma once
 
 #include "features/module.hpp"
-#include <string>
 #include <vector>
 
 namespace nox::features {
@@ -17,10 +16,9 @@ public:
 
 private:
     void ActivateRow(Services& svc, int row);
-    void RunSelfUpdate(Services& svc);
     void PromptNoxForwarder(Services& svc, sphaira::CpuCoreMode cores);
 
-    static constexpr int ROW_COUNT = 8;
+    static constexpr int ROW_COUNT = 7;
     int m_selected{0};
     std::vector<Rect> m_row_rects{};
 };

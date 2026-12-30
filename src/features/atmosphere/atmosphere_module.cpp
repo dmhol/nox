@@ -11,6 +11,7 @@
 #include "ui/widgets.hpp"
 
 #include <yyjson.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -61,7 +62,6 @@ Result ArmHekateReboot(fs::FsNativeSd& sd) {
         R_THROW(MAKERESULT(Module_Libnx, LibnxError_NotFound));
     }
 
-    // Back up original hekate_ipl.ini only if no non-empty backup already exists
     bool need_backup = true;
     if (sd.FileExists(config::HEKATE_INI_BAK_PATH)) {
         s64 bak_sz = 0;
@@ -134,7 +134,7 @@ Result ApplyStagingInHos(fs::FsNativeSd& sd) {
 
 void AtmosphereModule::OnAppStart(Services& /*svc*/) {
     RecoverHekateIniIfNeeded();
-    ReadInstalledVersion();
+    ReadInstalledVersions();
 }
 
 void AtmosphereModule::OnAppShutdown(Services& /*svc*/) {
@@ -142,10 +142,21 @@ void AtmosphereModule::OnAppShutdown(Services& /*svc*/) {
 }
 
 void AtmosphereModule::OnEnter(Services& svc) {
-    ReadInstalledVersion();
-    if (!m_checked_once && !m_checking) {
-        CheckLatestAsync(svc);
+    ReadInstalledVersions();
+    for (int i = 0; i < 2; ++i) {
+        if (!m_states[i].checked_once && !m_states[i].checking) {
+            CheckTargetAsync(static_cast<Target>(i), svc);
+        }
     }
+}
+
+void AtmosphereModule::SwitchTarget(Target target) {
+    if (m_target == target) {
+        return;
+    }
+    m_target = target;
+    m_touch_scrolling = false;
+    m_focused_btn = ActiveState().update_available ? 1 : 0;
 }
 
 void AtmosphereModule::RecoverHekateIniIfNeeded() {
@@ -161,12 +172,13 @@ void AtmosphereModule::RecoverHekateIniIfNeeded() {
         if (R_SUCCEEDED(WriteFileAtomic(sd, config::HEKATE_INI_PATH, bak_data))) {
             sd.DeleteFile(config::HEKATE_INI_BAK_PATH);
             sd.Commit();
-            log_write("[Atmosphere] Restored bootloader/hekate_ipl.ini from backup\n");
+            log_write("[Updates] Restored bootloader/hekate_ipl.ini from backup\n");
         }
     }
 }
 
-void AtmosphereModule::ReadInstalledVersion() {
+void AtmosphereModule::ReadInstalledVersions() {
+    // Atmosphère version via exosphere SPL
     u64 ver = 0;
     if (R_SUCCEEDED(splInitialize())) {
         if (R_SUCCEEDED(splGetConfig(static_cast<SplConfigItem>(65000), &ver))) {
@@ -175,98 +187,137 @@ void AtmosphereModule::ReadInstalledVersion() {
             const u32 micro = static_cast<u32>((ver >> 40) & 0xFF);
             char buf[32];
             std::snprintf(buf, sizeof(buf), "%u.%u.%u", major, minor, micro);
-            m_installed_ver = buf;
+            m_states[0].installed_ver = buf;
         }
         splExit();
     }
+
+    // Nox version baked at build time
+    m_states[1].installed_ver = std::string{"v"} + config::APP_VERSION_STR;
 }
 
-void AtmosphereModule::CheckLatestAsync(Services& svc) {
-    m_checking = true;
-    m_checked_once = true;
-    m_status_text = i18n::Get("Checking GitHub...");
+void AtmosphereModule::CheckTargetAsync(Target target, Services& svc) {
+    const int idx = static_cast<int>(target);
+    ReleaseState& st = m_states[idx];
+    st.checking = true;
+    st.checked_once = true;
+    st.status_text = i18n::Get("Checking GitHub...");
+    st.notes_dirty = true;
+
+    const char* api_url = (target == Target::Atmosphere)
+        ? config::AMS_LATEST_API_URL
+        : config::SELF_LATEST_API_URL;
 
     sphaira::curl::Api().ToMemoryAsync(
-        sphaira::curl::Url{config::AMS_LATEST_API_URL},
+        sphaira::curl::Url{api_url},
         sphaira::curl::StopToken{m_stop.get_token()},
-        sphaira::curl::OnComplete{[this, &svc](sphaira::curl::ApiResult& res) {
-            m_checking = false;
+        sphaira::curl::OnComplete{[this, target, &svc](sphaira::curl::ApiResult& res) {
+            ReleaseState& s = m_states[static_cast<int>(target)];
+            s.checking = false;
             if (!res.success || res.data.empty()) {
-                m_status_text = i18n::Get("Failed to check GitHub");
+                s.status_text = i18n::Get("Failed to check GitHub");
+                s.notes_dirty = true;
                 return;
             }
 
             yyjson_doc* doc = yyjson_read(reinterpret_cast<const char*>(res.data.data()), res.data.size(), 0);
             if (!doc) {
-                m_status_text = i18n::Get("Failed to check GitHub");
+                s.status_text = i18n::Get("Failed to check GitHub");
+                s.notes_dirty = true;
                 return;
             }
             ON_SCOPE_EXIT(yyjson_doc_free(doc));
 
             yyjson_val* root = yyjson_doc_get_root(doc);
             if (const char* tag = yyjson_get_str(yyjson_obj_get(root, "tag_name"))) {
-                m_latest_tag = tag;
+                s.latest_tag = tag;
             }
             if (const char* body = yyjson_get_str(yyjson_obj_get(root, "body"))) {
-                m_release_notes = body;
-                if (m_release_notes.size() > 1400) {
-                    m_release_notes.resize(1400);
-                    m_release_notes += "...";
+                s.release_notes = body;
+                if (s.release_notes.size() > 16384) {
+                    s.release_notes.resize(16384);
+                    s.release_notes += "\n...";
                 }
+                s.scroll_y = 0.0f;
+                s.notes_dirty = true;
             }
 
-            m_zip_url.clear();
-            m_fusee_url.clear();
+            s.primary_url.clear();
+            s.secondary_url.clear();
             yyjson_val* assets = yyjson_obj_get(root, "assets");
-            size_t idx = 0, max = 0;
+            size_t aidx = 0, amax = 0;
             yyjson_val* item = nullptr;
-            yyjson_arr_foreach(assets, idx, max, item) {
+            yyjson_arr_foreach(assets, aidx, amax, item) {
                 const char* name = yyjson_get_str(yyjson_obj_get(item, "name"));
                 const char* url  = yyjson_get_str(yyjson_obj_get(item, "browser_download_url"));
                 if (!name || !url) continue;
                 const std::string lower = logic::ToLowerAscii(name);
-                if (lower.starts_with("atmosphere-") && logic::EndsWithIC(lower, ".zip")) {
-                    m_zip_url = url;
-                } else if (lower == "fusee.bin") {
-                    m_fusee_url = url;
+                if (target == Target::Atmosphere) {
+                    if (lower.starts_with("atmosphere-") && logic::EndsWithIC(lower, ".zip")) {
+                        s.primary_url = url;
+                    } else if (lower == "fusee.bin") {
+                        s.secondary_url = url;
+                    }
+                } else {
+                    if (logic::EndsWithIC(lower, ".nro")) {
+                        s.primary_url = url;
+                    }
                 }
             }
 
-            m_update_available = logic::IsVersionNewer(m_installed_ver, m_latest_tag);
-            m_status_text = m_update_available ? i18n::Get("Update available") : i18n::Get("Up to date");
-            m_focused_btn = m_update_available ? 1 : 0;
+            s.update_available = logic::IsVersionNewer(s.installed_ver, s.latest_tag);
+            s.status_text = s.update_available ? i18n::Get("Update available") : i18n::Get("Up to date");
+            s.notes_dirty = true;
+            if (m_target == target) {
+                m_focused_btn = s.update_available ? 1 : 0;
+            }
             (void)svc;
         }}
     );
 }
 
 void AtmosphereModule::RequestUpdate(Services& svc) {
-    if (m_checking) {
+    const ReleaseState& st = ActiveState();
+    if (st.checking) {
         return;
     }
-    if (m_zip_url.empty()) {
+    if (st.primary_url.empty()) {
         svc.toast(i18n::Get("Failed to check GitHub"));
         return;
     }
-    if (!m_update_available) {
+
+    const Target cur_target = m_target;
+    if (!st.update_available) {
         ModalRequest req;
-        req.title = i18n::Get("Reinstall Atmosphère?");
+        req.title = (cur_target == Target::Atmosphere)
+            ? i18n::Get("Reinstall Atmosphère?")
+            : i18n::Get("Reinstall Nox?");
         req.body = i18n::Get("Installed version is already up to date:") + " " +
-                   m_installed_ver + " (" + m_latest_tag + ").\n" +
+                   st.installed_ver + " (" + st.latest_tag + ").\n" +
                    i18n::Get("Are you sure you want to reinstall?");
         req.default_index = 1;
-        req.buttons.push_back({i18n::Get("Reinstall"), true, false, [this, &svc]() {
-            StartUpdate(svc);
+        req.buttons.push_back({i18n::Get("Reinstall"), true, false, [this, cur_target, &svc]() {
+            if (cur_target == Target::Atmosphere) {
+                StartAtmosphereUpdate(svc);
+            } else {
+                StartNoxUpdate(svc);
+            }
         }});
         req.buttons.push_back({i18n::Get("Cancel"), false, false, nullptr});
         svc.open_modal(std::move(req));
         return;
     }
-    StartUpdate(svc);
+
+    if (cur_target == Target::Atmosphere) {
+        StartAtmosphereUpdate(svc);
+    } else {
+        StartNoxUpdate(svc);
+    }
 }
 
-void AtmosphereModule::StartUpdate(Services& svc) {
-    if (m_zip_url.empty()) {
+void AtmosphereModule::StartAtmosphereUpdate(Services& svc) {
+    const ReleaseState& st = m_states[0];
+    if (st.primary_url.empty()) {
         svc.toast(i18n::Get("Failed to check GitHub"));
         return;
     }
@@ -277,9 +328,9 @@ void AtmosphereModule::StartUpdate(Services& svc) {
         return;
     }
 
-    const std::string zip_url = m_zip_url;
-    const std::string fusee_url = m_fusee_url;
-    const std::string tag = m_latest_tag;
+    const std::string zip_url = st.primary_url;
+    const std::string fusee_url = st.secondary_url;
+    const std::string tag = st.latest_tag;
     auto staged_for_payload = std::make_shared<bool>(false);
 
     auto pbox = std::make_unique<sphaira::ui::ProgressBox>(
@@ -311,11 +362,9 @@ void AtmosphereModule::StartUpdate(Services& svc) {
                 R_THROW(MAKERESULT(Module_Libnx, LibnxError_IoError));
             }
 
-            // Prepare clean staging directory
             sd.DeleteDirectoryRecursively(config::AMS_STAGING_DIR);
             R_TRY(sd.CreateDirectoryRecursively(config::AMS_STAGING_DIR));
 
-            // Extract ZIP into staging while checking user config preservation against real SD root
             p->NewTransfer(i18n::Get("Extracting Atmosphère..."));
             const Result unz = sphaira::thread::TransferUnzipAll(
                 p,
@@ -350,7 +399,6 @@ void AtmosphereModule::StartUpdate(Services& svc) {
                         sd.CreateDirectoryRecursivelyWithPath(dst);
                         p->CopyFile(&sd, fusee_tmp, dst, true);
                     }
-                    // Only overwrite /atmosphere/reboot_payload.bin on non-Hekate setups so Hekate reboot stays intact
                     if (!has_hekate) {
                         const fs::FsPath dst = std::string{config::AMS_STAGING_DIR} + "/atmosphere/reboot_payload.bin";
                         sd.CreateDirectoryRecursivelyWithPath(dst);
@@ -373,7 +421,6 @@ void AtmosphereModule::StartUpdate(Services& svc) {
             }
 #endif
 
-            // Fallback when Hekate is absent (e.g. raw fusee.bin setup): apply staged files in HOS
             p->NewTransfer(i18n::Get("Applying Atmosphère..."));
             R_TRY(ApplyStagingInHos(sd));
             R_TRY(sd.Commit());
@@ -431,7 +478,114 @@ void AtmosphereModule::StartUpdate(Services& svc) {
     svc.run_progress(std::move(pbox));
 }
 
+void AtmosphereModule::StartNoxUpdate(Services& svc) {
+    const ReleaseState& st = m_states[1];
+    if (st.primary_url.empty()) {
+        svc.toast(i18n::Get("Failed to check GitHub"));
+        return;
+    }
+
+    const std::string nro_url = st.primary_url;
+    const std::string tag = st.latest_tag;
+    const std::string dest_path = logic::ResolveSelfUpdateDest(svc.exe_path.toString(), config::DEFAULT_NRO_PATH);
+
+    auto pbox = std::make_unique<sphaira::ui::ProgressBox>(
+        0,
+        "Nox " + tag,
+        config::SELF_GITHUB_OWNER + std::string{"/"} + config::SELF_GITHUB_REPO,
+        [nro_url, dest_path](sphaira::ui::ProgressBox* p) -> Result {
+            const fs::FsPath staging = std::string{config::CACHE_DIR} + "/nox_update.nro.tmp";
+            fs::FsNativeSd sd;
+            R_TRY(sd.GetFsOpenResult());
+            sd.CreateDirectoryRecursively(config::CACHE_DIR);
+            sd.DeleteFile(staging);
+
+            p->NewTransfer(i18n::Get("Downloading Nox update..."));
+            const auto dl = sphaira::curl::Api().ToFile(
+                sphaira::curl::Url{nro_url},
+                sphaira::curl::Path{staging},
+                sphaira::curl::OnProgress{p->OnDownloadProgressCallback()}
+            );
+            if (p->ShouldExit()) {
+                sd.DeleteFile(staging);
+                R_THROW(Result_TransferCancelled);
+            }
+            if (!dl.success) {
+                sd.DeleteFile(staging);
+                R_THROW(MAKERESULT(Module_Libnx, LibnxError_IoError));
+            }
+
+            // Atomic swap over currently running binary (/switch/nox/nox.nro or /hbmenu.nro)
+            const fs::FsPath backup = dest_path + ".old";
+            sd.DeleteFile(backup);
+            const bool had_old = sd.FileExists(dest_path);
+            if (had_old) {
+                R_TRY(sd.RenameFile(dest_path, backup));
+            }
+            const Result mv = sd.RenameFile(staging, dest_path);
+            if (R_FAILED(mv)) {
+                if (had_old) {
+                    sd.RenameFile(backup, dest_path);
+                }
+                sd.DeleteFile(staging);
+                return mv;
+            }
+            sd.DeleteFile(backup);
+            sd.Commit();
+            R_SUCCEED();
+        },
+        [&svc, dest_path](Result rc) {
+            if (rc == Result_TransferCancelled) return;
+            if (R_FAILED(rc)) {
+                svc.toast(i18n::Get("Self-update failed"));
+                return;
+            }
+            svc.toast(i18n::Get("Nox updated! Restarting..."));
+            svc.launch_nro(dest_path, sphaira::CpuCoreMode::Three);
+        }
+    );
+    svc.run_progress(std::move(pbox));
+}
+
 void AtmosphereModule::Update(const ui::InputState& in, const Rect& /*area*/, Services& svc) {
+    ReleaseState& st = ActiveState();
+
+    // Touch drag scrolling inside changelog box
+    if (in.touch_down) {
+        if (!m_touch_scrolling && m_notes_rect.Contains(in.touch_x, in.touch_y)) {
+            m_touch_scrolling = true;
+            m_touch_last_y = in.touch_y;
+        } else if (m_touch_scrolling) {
+            const float dy = in.touch_y - m_touch_last_y;
+            m_touch_last_y = in.touch_y;
+            if (st.max_scroll > 0.0f) {
+                st.scroll_y = std::clamp(st.scroll_y - dy, 0.0f, st.max_scroll);
+            }
+        }
+    } else {
+        m_touch_scrolling = false;
+    }
+
+    // Smooth button / stick scrolling for changelog
+    if (st.max_scroll > 0.0f) {
+        constexpr float SCROLL_SPEED = 7.5f;
+        const float page_step = std::max(80.0f, m_notes_rect.h * 0.8f);
+        if (in.held & (HidNpadButton_Down | HidNpadButton_StickRDown)) {
+            st.scroll_y = std::min(st.max_scroll, st.scroll_y + SCROLL_SPEED);
+        } else if (in.held & (HidNpadButton_Up | HidNpadButton_StickRUp)) {
+            st.scroll_y = std::max(0.0f, st.scroll_y - SCROLL_SPEED);
+        }
+        if (in.Pressed(HidNpadButton_ZR)) {
+            st.scroll_y = std::min(st.max_scroll, st.scroll_y + page_step);
+        } else if (in.Pressed(HidNpadButton_ZL)) {
+            st.scroll_y = std::max(0.0f, st.scroll_y - page_step);
+        }
+    }
+
+    if (in.PressedOnce(HidNpadButton_X)) {
+        SwitchTarget(m_target == Target::Atmosphere ? Target::Nox : Target::Atmosphere);
+        return;
+    }
     if (in.Pressed(HidNpadButton_Left)) {
         m_focused_btn = 0;
         return;
@@ -442,15 +596,15 @@ void AtmosphereModule::Update(const ui::InputState& in, const Rect& /*area*/, Se
     }
     if (in.PressedOnce(HidNpadButton_Y)) {
         m_focused_btn = 0;
-        if (!m_checking) {
-            CheckLatestAsync(svc);
+        if (!st.checking) {
+            CheckTargetAsync(m_target, svc);
         }
         return;
     }
     if (in.PressedOnce(HidNpadButton_A)) {
         if (m_focused_btn == 0) {
-            if (!m_checking) {
-                CheckLatestAsync(svc);
+            if (!st.checking) {
+                CheckTargetAsync(m_target, svc);
             }
         } else {
             RequestUpdate(svc);
@@ -458,10 +612,18 @@ void AtmosphereModule::Update(const ui::InputState& in, const Rect& /*area*/, Se
         return;
     }
     if (in.touch_tap) {
+        if (m_tab_ams_btn.Contains(in.touch_x, in.touch_y)) {
+            SwitchTarget(Target::Atmosphere);
+            return;
+        }
+        if (m_tab_nox_btn.Contains(in.touch_x, in.touch_y)) {
+            SwitchTarget(Target::Nox);
+            return;
+        }
         if (m_check_btn.Contains(in.touch_x, in.touch_y)) {
             m_focused_btn = 0;
-            if (!m_checking) {
-                CheckLatestAsync(svc);
+            if (!st.checking) {
+                CheckTargetAsync(m_target, svc);
             }
             return;
         }
@@ -474,14 +636,42 @@ void AtmosphereModule::Update(const ui::InputState& in, const Rect& /*area*/, Se
 }
 
 void AtmosphereModule::Draw(NVGcontext* vg, const Rect& area, Services& /*svc*/) {
-    // Sub-bar
-    ui::DrawText(vg, area.x, area.y + 18.0f, 18.0f, theme::TextTab(), "Atmosphere-NX/Atmosphere");
+    ReleaseState& st = ActiveState();
+    const bool is_ams = (m_target == Target::Atmosphere);
+
+    // Sub-bar left: Atmosphere / Nox switcher
+    m_tab_ams_btn = Rect{area.x, area.y, 160.0f, 36.0f};
+    m_tab_nox_btn = Rect{area.x + 170.0f, area.y, 120.0f, 36.0f};
+    ui::DrawButton(vg, m_tab_ams_btn, "Atmosphère",
+                   is_ams ? ui::ButtonStyle::Selected : ui::ButtonStyle::Default, false);
+    if (is_ams) {
+        ui::DrawRectFill(vg, m_tab_ams_btn.x, m_tab_ams_btn.y + m_tab_ams_btn.h - 2.0f,
+                         m_tab_ams_btn.w, 2.0f, theme::Accent());
+    }
+    if (m_states[0].update_available) {
+        ui::DrawRectFill(vg, m_tab_ams_btn.x + m_tab_ams_btn.w - 12.0f, m_tab_ams_btn.y + 6.0f,
+                         6.0f, 6.0f, theme::Accent());
+    }
+
+    ui::DrawButton(vg, m_tab_nox_btn, "Nox",
+                   !is_ams ? ui::ButtonStyle::Selected : ui::ButtonStyle::Default, false);
+    if (!is_ams) {
+        ui::DrawRectFill(vg, m_tab_nox_btn.x, m_tab_nox_btn.y + m_tab_nox_btn.h - 2.0f,
+                         m_tab_nox_btn.w, 2.0f, theme::Accent());
+    }
+    if (m_states[1].update_available) {
+        ui::DrawRectFill(vg, m_tab_nox_btn.x + m_tab_nox_btn.w - 12.0f, m_tab_nox_btn.y + 6.0f,
+                         6.0f, 6.0f, theme::Accent());
+    }
+
+    // Sub-bar right: Check Updates & Update buttons
     m_check_btn  = Rect{area.x + area.w - 390.0f, area.y, 160.0f, 36.0f};
     m_update_btn = Rect{area.x + area.w - 220.0f, area.y, 220.0f, 36.0f};
     ui::DrawButton(vg, m_check_btn, i18n::Tr("Check Updates"),
                    ui::ButtonStyle::Default, m_focused_btn == 0);
-    ui::DrawButton(vg, m_update_btn, i18n::Tr("Update Atmosphère"),
-                   m_zip_url.empty() ? ui::ButtonStyle::Default : ui::ButtonStyle::Accent,
+    const char* upd_label = is_ams ? i18n::Tr("Update Atmosphère") : i18n::Tr("Update Nox");
+    ui::DrawButton(vg, m_update_btn, upd_label,
+                   st.primary_url.empty() ? ui::ButtonStyle::Default : ui::ButtonStyle::Accent,
                    m_focused_btn == 1);
 
     ui::DrawLine(vg, area.x, area.y + 46.0f, area.x + area.w, area.y + 46.0f, 1.0f, theme::Divider());
@@ -495,16 +685,18 @@ void AtmosphereModule::Draw(NVGcontext* vg, const Rect& area, Services& /*svc*/)
 
     ui::DrawRectFill(vg, left.x, left.y, left.w, left.h, theme::CardBg());
     ui::DrawRectStroke(vg, left.x, left.y, left.w, left.h, 1.0f, theme::Border());
-    ui::DrawText(vg, left.x + 20.0f, left.y + 28.0f, 13.0f, theme::TextMuted(), i18n::Tr("Installed (exosphere)"));
-    ui::DrawText(vg, left.x + 20.0f, left.y + 66.0f, 28.0f, theme::Text(), m_installed_ver.c_str());
+    ui::DrawText(vg, left.x + 20.0f, left.y + 28.0f, 13.0f, theme::TextMuted(),
+                 is_ams ? i18n::Tr("Installed (exosphere)") : i18n::Tr("Installed"));
+    ui::DrawText(vg, left.x + 20.0f, left.y + 66.0f, 28.0f, theme::Text(), st.installed_ver.c_str());
 
     ui::DrawRectFill(vg, right.x, right.y, right.w, right.h, theme::CardBg());
     ui::DrawRectStroke(vg, right.x, right.y, right.w, right.h,
-                       m_update_available ? 2.0f : 1.0f,
-                       m_update_available ? theme::Accent() : theme::Border());
+                       st.update_available ? 2.0f : 1.0f,
+                       st.update_available ? theme::Accent() : theme::Border());
     ui::DrawText(vg, right.x + 20.0f, right.y + 28.0f, 13.0f, theme::TextMuted(), i18n::Tr("Latest on GitHub"));
-    const std::string& latest_show = m_latest_tag.empty() ? m_status_text : m_latest_tag;
-    ui::DrawText(vg, right.x + 20.0f, right.y + 66.0f, 28.0f, m_update_available ? theme::Accent() : theme::Text(), latest_show.c_str());
+    const std::string& latest_show = st.latest_tag.empty() ? st.status_text : st.latest_tag;
+    ui::DrawText(vg, right.x + 20.0f, right.y + 66.0f, 28.0f,
+                 st.update_available ? theme::Accent() : theme::Text(), latest_show.c_str());
 
     // Changelog & safety note box
     const float ny = ty + th + 18.0f;
@@ -512,25 +704,60 @@ void AtmosphereModule::Draw(NVGcontext* vg, const Rect& area, Services& /*svc*/)
     ui::DrawRectFill(vg, area.x, ny, area.w, nh, theme::CardBg());
     ui::DrawRectStroke(vg, area.x, ny, area.w, nh, 1.0f, theme::Border());
 
-    ui::DrawText(vg, area.x + 20.0f, ny + 26.0f, 14.0f, theme::Accent(), i18n::Tr("User configs (override_config.ini, hosts) are preserved."));
+    const char* info_line = is_ams
+        ? i18n::Tr("User configs (override_config.ini, hosts) are preserved.")
+        : i18n::Tr("Updates in place and restarts automatically.");
+    ui::DrawText(vg, area.x + 20.0f, ny + 26.0f, 14.0f, theme::Accent(), info_line);
     ui::DrawLine(vg, area.x + 20.0f, ny + 44.0f, area.x + area.w - 20.0f, ny + 44.0f, 1.0f, theme::Divider());
 
+    m_notes_rect = Rect{area.x + 20.0f, ny + 52.0f, area.w - 50.0f, nh - 64.0f};
+    const std::string& notes = st.release_notes.empty() ? st.status_text : st.release_notes;
+
     nvgSave(vg);
-    nvgScissor(vg, area.x + 20.0f, ny + 52.0f, area.w - 40.0f, nh - 64.0f);
+    nvgScissor(vg, m_notes_rect.x, m_notes_rect.y, m_notes_rect.w, m_notes_rect.h);
     if (ui::DefaultFontId() >= 0) nvgFontFaceId(vg, ui::DefaultFontId());
     else nvgFontFace(vg, "Standard");
     nvgFontSize(vg, 15.0f);
+    nvgTextLineHeight(vg, 1.35f);
     nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
     nvgFillColor(vg, theme::TextTab());
-    const std::string& notes = m_release_notes.empty() ? m_status_text : m_release_notes;
-    nvgTextBox(vg, area.x + 20.0f, ny + 56.0f, area.w - 40.0f, notes.c_str(), nullptr);
+
+    if (st.notes_dirty || st.notes_width_cached != m_notes_rect.w) {
+        float bounds[4] = {};
+        nvgTextBoxBounds(vg, m_notes_rect.x, m_notes_rect.y + 4.0f, m_notes_rect.w, notes.c_str(), nullptr, bounds);
+        const float content_h = bounds[3] - bounds[1];
+        st.max_scroll = std::max(0.0f, content_h - m_notes_rect.h + 16.0f);
+        st.scroll_y = std::clamp(st.scroll_y, 0.0f, st.max_scroll);
+        st.notes_width_cached = m_notes_rect.w;
+        st.notes_dirty = false;
+    }
+
+    nvgTextBox(vg, m_notes_rect.x, m_notes_rect.y + 4.0f - st.scroll_y, m_notes_rect.w, notes.c_str(), nullptr);
     nvgRestore(vg);
+
+    if (st.max_scroll > 1.0f) {
+        const float sb_x = area.x + area.w - 14.0f;
+        const float sb_y = m_notes_rect.y + 2.0f;
+        const float sb_h = m_notes_rect.h - 4.0f;
+        const float total_h = m_notes_rect.h + st.max_scroll;
+        const float thumb_h = std::max(28.0f, sb_h * (m_notes_rect.h / total_h));
+        const float ratio = st.scroll_y / st.max_scroll;
+        const float thumb_y = sb_y + ratio * (sb_h - thumb_h);
+
+        ui::DrawRectFill(vg, sb_x, sb_y, 4.0f, sb_h, theme::Divider());
+        ui::DrawRectFill(vg, sb_x, thumb_y, 4.0f, thumb_h, theme::Accent());
+    }
 }
 
 std::vector<HintItem> AtmosphereModule::GetHints(const Services& /*svc*/) const {
+    const bool is_ams = (m_target == Target::Atmosphere);
     return {
         {"L/R", i18n::Get("Tabs")},
-        {"A",   m_focused_btn == 0 ? i18n::Get("Check Updates") : i18n::Get("Update Atmosphère")},
+        {"X",   is_ams ? "Nox" : "Atmosphère"},
+        {"↑↓",  i18n::Get("Scroll")},
+        {"A",   m_focused_btn == 0
+                    ? i18n::Get("Check Updates")
+                    : (is_ams ? i18n::Get("Update Atmosphère") : i18n::Get("Update Nox"))},
         {"Y",   i18n::Get("Check Updates")},
         {"+",   i18n::Get("Exit")},
     };

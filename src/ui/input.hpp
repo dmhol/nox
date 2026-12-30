@@ -25,6 +25,8 @@ public:
 
 private:
     PadState m_pad{};
+    u64 m_stick_latch[2]{0, 0};
+    u64 m_stick_prev{0};
     u64 m_repeat_dir{0};
     u64 m_repeat_next_ns{0};
 

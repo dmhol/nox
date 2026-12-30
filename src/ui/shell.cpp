@@ -43,6 +43,10 @@ void Shell::ShowToast(const std::string& msg) {
 
 void Shell::OpenModal(ModalRequest req) {
     m_modal_sel = std::clamp(req.default_index, 0, std::max(0, static_cast<int>(req.buttons.size()) - 1));
+    m_modal_scroll_y = 0.0f;
+    m_modal_max_scroll = 0.0f;
+    m_modal_wide = false;
+    m_modal_touch_scrolling = false;
     m_modal = std::move(req);
 }
 
@@ -199,12 +203,55 @@ void Shell::UpdateModal(const InputState& in) {
         m_modal.reset();
         return;
     }
+
+    // Touch drag scrolling inside modal body when scrollable
+    if (m_modal_max_scroll > 0.0f) {
+        if (in.touch_down) {
+            if (!m_modal_touch_scrolling && m_modal_body_rect.Contains(in.touch_x, in.touch_y)) {
+                m_modal_touch_scrolling = true;
+                m_modal_touch_last_y = in.touch_y;
+            } else if (m_modal_touch_scrolling) {
+                const float dy = in.touch_y - m_modal_touch_last_y;
+                m_modal_touch_last_y = in.touch_y;
+                m_modal_scroll_y = std::clamp(m_modal_scroll_y - dy, 0.0f, m_modal_max_scroll);
+            }
+        } else {
+            m_modal_touch_scrolling = false;
+        }
+
+        constexpr float SCROLL_SPEED = 7.5f;
+        const float page_step = std::max(80.0f, m_modal_body_rect.h * 0.8f);
+        if (in.held & (HidNpadButton_Down | HidNpadButton_StickRDown)) {
+            m_modal_scroll_y = std::min(m_modal_max_scroll, m_modal_scroll_y + SCROLL_SPEED);
+        } else if (in.held & (HidNpadButton_Up | HidNpadButton_StickRUp)) {
+            m_modal_scroll_y = std::max(0.0f, m_modal_scroll_y - SCROLL_SPEED);
+        }
+        if (in.Pressed(HidNpadButton_ZR)) {
+            m_modal_scroll_y = std::min(m_modal_max_scroll, m_modal_scroll_y + page_step);
+        } else if (in.Pressed(HidNpadButton_ZL)) {
+            m_modal_scroll_y = std::max(0.0f, m_modal_scroll_y - page_step);
+        }
+    } else {
+        m_modal_touch_scrolling = false;
+    }
+
     if (n > 0) {
-        if (in.Pressed(HidNpadButton_Up) || in.Pressed(HidNpadButton_Left)) {
-            m_modal_sel = (m_modal_sel - 1 + n) % n;
-        } else if (in.Pressed(HidNpadButton_Down) || in.Pressed(HidNpadButton_Right)) {
-            m_modal_sel = (m_modal_sel + 1) % n;
-        } else if (in.PressedOnce(HidNpadButton_A)) {
+        const bool horiz_buttons = m_modal_wide && n == 2;
+        if (horiz_buttons) {
+            if (in.Pressed(HidNpadButton_Left)) {
+                m_modal_sel = (m_modal_sel - 1 + n) % n;
+            } else if (in.Pressed(HidNpadButton_Right)) {
+                m_modal_sel = (m_modal_sel + 1) % n;
+            }
+        } else {
+            if (in.Pressed(HidNpadButton_Up) || in.Pressed(HidNpadButton_Left)) {
+                m_modal_sel = (m_modal_sel - 1 + n) % n;
+            } else if (in.Pressed(HidNpadButton_Down) || in.Pressed(HidNpadButton_Right)) {
+                m_modal_sel = (m_modal_sel + 1) % n;
+            }
+        }
+
+        if (in.PressedOnce(HidNpadButton_A)) {
             auto cb = m_modal->buttons[m_modal_sel].on_click;
             m_modal.reset();
             if (cb) {
@@ -388,11 +435,43 @@ void Shell::DrawModal(NVGcontext* vg) {
     DrawRectFill(vg, 0, 0, theme::SCREEN_W, theme::SCREEN_H, theme::Scrim());
 
     const int n = static_cast<int>(m_modal->buttons.size());
-    const float w = 560.0f;
     const float btn_h = 44.0f;
     const float btn_gap = 10.0f;
-    const float body_h = m_modal->body.empty() ? 0.0f : 64.0f;
-    const float h = 76.0f + body_h + n * (btn_h + btn_gap) + 18.0f;
+
+    if (DefaultFontId() >= 0) nvgFontFaceId(vg, DefaultFontId());
+    else nvgFontFace(vg, "Standard");
+    nvgFontSize(vg, 15.5f);
+    nvgTextLineHeight(vg, 1.35f);
+    nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+
+    // Measure body height to decide between compact modal and wide scrollable changelog modal
+    float measured_h = 0.0f;
+    float w = 560.0f;
+    if (!m_modal->body.empty()) {
+        float bounds[4] = {};
+        nvgTextBoxBounds(vg, 0.0f, 0.0f, w - 48.0f, m_modal->body.c_str(), nullptr, bounds);
+        measured_h = bounds[3] - bounds[1];
+        if (measured_h > 96.0f) {
+            w = 760.0f;
+            nvgTextBoxBounds(vg, 0.0f, 0.0f, w - 64.0f, m_modal->body.c_str(), nullptr, bounds);
+            measured_h = bounds[3] - bounds[1];
+        }
+    }
+
+    m_modal_wide = (w > 600.0f);
+    const bool horiz_buttons = m_modal_wide && n == 2;
+    const float buttons_total_h = horiz_buttons ? (btn_h + btn_gap) : (n * (btn_h + btn_gap));
+
+    const float max_body_h = 340.0f;
+    const float body_h = m_modal->body.empty()
+        ? 0.0f
+        : std::clamp(measured_h + 14.0f, 54.0f, max_body_h);
+    m_modal_max_scroll = m_modal->body.empty()
+        ? 0.0f
+        : std::max(0.0f, measured_h + 14.0f - body_h);
+    m_modal_scroll_y = std::clamp(m_modal_scroll_y, 0.0f, m_modal_max_scroll);
+
+    const float h = 76.0f + body_h + (m_modal->body.empty() ? 0.0f : 14.0f) + buttons_total_h + 18.0f;
     const float x = (theme::SCREEN_W - w) * 0.5f;
     const float y = (theme::SCREEN_H - h) * 0.5f;
 
@@ -402,26 +481,64 @@ void Shell::DrawModal(NVGcontext* vg) {
     DrawTextTruncated(vg, x + 24.0f, y + 34.0f, w - 48.0f, 22.0f, theme::Text(), m_modal->title);
     DrawLine(vg, x + 24.0f, y + 56.0f, x + w - 24.0f, y + 56.0f, 1.0f, theme::Divider());
 
-    float cy = y + 74.0f;
+    float cy = y + 70.0f;
     if (!m_modal->body.empty()) {
-        nvgFontFace(vg, "Standard");
-        nvgFontSize(vg, 16.0f);
+        const float text_w = m_modal_max_scroll > 1.0f ? (w - 64.0f) : (w - 48.0f);
+        m_modal_body_rect = Rect{x + 24.0f, cy, text_w, body_h};
+
+        nvgSave(vg);
+        nvgScissor(vg, m_modal_body_rect.x, m_modal_body_rect.y, m_modal_body_rect.w, m_modal_body_rect.h);
+        if (DefaultFontId() >= 0) nvgFontFaceId(vg, DefaultFontId());
+        else nvgFontFace(vg, "Standard");
+        nvgFontSize(vg, 15.5f);
+        nvgTextLineHeight(vg, 1.35f);
         nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
         nvgFillColor(vg, theme::TextTab());
-        nvgTextBox(vg, x + 24.0f, cy, w - 48.0f, m_modal->body.c_str(), nullptr);
-        cy += body_h;
+        nvgTextBox(vg, m_modal_body_rect.x, m_modal_body_rect.y + 2.0f - m_modal_scroll_y,
+                   m_modal_body_rect.w, m_modal->body.c_str(), nullptr);
+        nvgRestore(vg);
+
+        if (m_modal_max_scroll > 1.0f) {
+            const float sb_x = x + w - 20.0f;
+            const float sb_y = m_modal_body_rect.y + 2.0f;
+            const float sb_h = m_modal_body_rect.h - 4.0f;
+            const float total_h = m_modal_body_rect.h + m_modal_max_scroll;
+            const float thumb_h = std::max(28.0f, sb_h * (m_modal_body_rect.h / total_h));
+            const float ratio = m_modal_scroll_y / m_modal_max_scroll;
+            const float thumb_y = sb_y + ratio * (sb_h - thumb_h);
+
+            DrawRectFill(vg, sb_x, sb_y, 4.0f, sb_h, theme::Divider());
+            DrawRectFill(vg, sb_x, thumb_y, 4.0f, thumb_h, theme::Accent());
+        }
+
+        cy += body_h + 14.0f;
+    } else {
+        m_modal_body_rect = Rect{};
     }
 
     m_modal_btn_rects.clear();
-    for (int i = 0; i < n; ++i) {
-        const Rect br{x + 24.0f, cy, w - 48.0f, btn_h};
-        m_modal_btn_rects.push_back(br);
-        const auto& b = m_modal->buttons[i];
-        ButtonStyle st = ButtonStyle::Default;
-        if (b.danger) st = ButtonStyle::Danger;
-        else if (b.accent) st = ButtonStyle::Accent;
-        DrawButton(vg, br, b.label.c_str(), st, i == m_modal_sel);
-        cy += btn_h + btn_gap;
+    if (horiz_buttons) {
+        const float bw = (w - 48.0f - 12.0f) * 0.5f;
+        for (int i = 0; i < n; ++i) {
+            const Rect br{x + 24.0f + i * (bw + 12.0f), cy, bw, btn_h};
+            m_modal_btn_rects.push_back(br);
+            const auto& b = m_modal->buttons[i];
+            ButtonStyle st = ButtonStyle::Default;
+            if (b.danger) st = ButtonStyle::Danger;
+            else if (b.accent) st = ButtonStyle::Accent;
+            DrawButton(vg, br, b.label.c_str(), st, i == m_modal_sel);
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            const Rect br{x + 24.0f, cy, w - 48.0f, btn_h};
+            m_modal_btn_rects.push_back(br);
+            const auto& b = m_modal->buttons[i];
+            ButtonStyle st = ButtonStyle::Default;
+            if (b.danger) st = ButtonStyle::Danger;
+            else if (b.accent) st = ButtonStyle::Accent;
+            DrawButton(vg, br, b.label.c_str(), st, i == m_modal_sel);
+            cy += btn_h + btn_gap;
+        }
     }
 }
 

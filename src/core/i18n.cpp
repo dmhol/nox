@@ -13,6 +13,7 @@ const std::unordered_map<std::string_view, const char*> UK_MAP = {
     {"USB MTP", "USB MTP"},
     {"FTP", "FTP"},
     {"Atmosphère", "Atmosphère"},
+    {"Updates", "Оновлення"},
     {"Options", "Опції"},
 
     // Common buttons / hints
@@ -35,6 +36,7 @@ const std::unordered_map<std::string_view, const char*> UK_MAP = {
     {"Delete", "Видалити"},
     {"Install", "Встановити"},
     {"Update", "Оновити"},
+    {"Scroll", "Гортати"},
 
     // Top / Bottom status
     {"Full RAM", "Full RAM"},
@@ -124,15 +126,19 @@ const std::unordered_map<std::string_view, const char*> UK_MAP = {
     {"Installing via FTP...", "Встановлення через FTP..."},
     {"Config: /config/ftpsrv/config.ini (Anonymous by default)", "Конфіг: /config/ftpsrv/config.ini (анонімно за замовчуванням)"},
 
-    // Atmosphere tab
+    // Updates tab (Atmosphere + Nox)
     {"Check Updates", "Перевірити"},
     {"Installed (exosphere)", "Встановлено (exosphere)"},
+    {"Installed", "Встановлено"},
     {"Latest on GitHub", "Останній на GitHub"},
     {"Checking GitHub...", "Перевірка GitHub..."},
     {"Up to date", "Актуальна версія"},
     {"Update available", "Доступне оновлення"},
     {"Update Atmosphère", "Оновити Atmosphère"},
+    {"Update Nox", "Оновити Nox"},
     {"User configs (override_config.ini, hosts) are preserved.", "Ваші конфіги (override_config.ini, hosts) зберігаються."},
+    {"Updates in place and restarts automatically.", "Оновлюється автоматично з перезапуском."},
+    {"Reinstall Nox?", "Перевстановити Nox?"},
     {"Not enough free space on microSD (need 150 MB)", "Недостатньо місця на microSD (потрібно 150 МБ)"},
     {"Downloading Atmosphère...", "Завантаження Atmosphère..."},
     {"Downloading fusee.bin...", "Завантаження fusee.bin..."},
