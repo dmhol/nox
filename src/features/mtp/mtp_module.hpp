@@ -3,10 +3,16 @@
 #include "features/module.hpp"
 #include "core/stream_installer.hpp"
 
+#include <memory>
+
 namespace nox::features {
+
+namespace mtp_vfs { class Activity; }
 
 class MtpModule final : public FeatureModule {
 public:
+    MtpModule();
+
     const char* Id() const override { return "mtp"; }
     const char* TitleKey() const override { return "USB MTP"; }
 
@@ -21,11 +27,14 @@ public:
 private:
     bool StartServer(Services& svc);
     void StopServer();
+    void ShowCopying(Services& svc);
+    void DrawDeleted(NVGcontext* vg, const Rect& r);
 
     Services* m_svc{nullptr};
     bool m_running{false};
     bool m_usb_connected{false};
     StreamInstallSession m_installer{};
+    std::shared_ptr<mtp_vfs::Activity> m_activity;
     Rect m_toggle_btn{};
 };
 

@@ -22,6 +22,8 @@ inline constexpr const char* AMS_LATEST_API_URL =
 // Config, cache, staging, and payload paths on microSD.
 inline constexpr const char* CONFIG_DIR           = "/config/nox";
 inline constexpr const char* CONFIG_INI           = "/config/nox/config.ini";
+// Folders deleted over MTP wait here until they are emptied. Not under /switch: apps are searched there.
+inline constexpr const char* TRASH_DIR            = "/config/nox/trash";
 inline constexpr const char* CACHE_DIR            = "/switch/nox/cache";
 inline constexpr const char* AMS_STAGING_DIR      = "/switch/nox/ams_staging";
 inline constexpr const char* AMS_STAGING_READY    = "/switch/nox/ams_staging/.ready";

@@ -2,6 +2,7 @@
 #include "yati/nx/crypto.hpp"
 #include "yati/nx/es.hpp"
 #include "yati/nx/nxdumptool_rsa.h"
+#include "nacp_compat.hpp"
 #include "utils/utils.hpp"
 #include "log.hpp"
 
@@ -231,8 +232,8 @@ Result ParseControl(const fs::FsPath& path, u64 program_id, void* nacp_out, s64 
             R_TRY(file.Read(0, &nacp, sizeof(NacpStruct), 0, &bytes_read));
 
             // Handle raw-DEFLATE compressed NACP title blocks (titles_data_format == 1)
-            if (nacp.titles_data_format == 1) {
-                const auto& comp = nacp.lang_data.compressed_data;
+            if (NacpTitlesDataFormat(nacp) == 1) {
+                const auto& comp = NacpCompressed(nacp);
                 if (comp.buffer_size > 0 && comp.buffer_size <= sizeof(comp.buffer)) {
                     std::vector<NacpLanguageEntry> decompressed(32);
                     z_stream zs{};
@@ -244,8 +245,9 @@ Result ParseControl(const fs::FsPath& path, u64 program_id, void* nacp_out, s64 
                         const int zrc = inflate(&zs, Z_FINISH);
                         inflateEnd(&zs);
                         if (zrc == Z_STREAM_END || zrc == Z_OK) {
-                            std::memcpy(nacp.lang_data.lang, decompressed.data(), sizeof(nacp.lang_data.lang));
-                            nacp.titles_data_format = 0;
+                            const auto titles = NacpLanguageEntries(nacp);
+                            std::memcpy(titles.data(), decompressed.data(), titles.size_bytes());
+                            NacpTitlesDataFormat(nacp) = 0;
                         } else {
                             log_write("[NACP] failed to decompress title block for %016lX (%d)\n", program_id, zrc);
                         }

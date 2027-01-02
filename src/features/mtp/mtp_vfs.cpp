@@ -1,5 +1,8 @@
 #include "features/mtp/mtp_vfs.hpp"
+#include "app.hpp"
+#include "app_config.hpp"
 #include "core/logic/nox_logic.hpp"
+#include "log.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -69,16 +72,206 @@ void InstallHooks::DisableAndWait() {
 }
 
 // ============================================================================
+// Activity
+// ============================================================================
+
+namespace {
+
+constexpr u64 DELETED_SHOWN_NS = 10'000'000'000ULL;
+
+u64 NowNs() {
+    return armTicksToNs(armGetSystemTick());
+}
+
+// libhaze may start a path with two slashes.
+const char* OneSlash(const char* path) {
+    while (path[0] == '/' && path[1] == '/') ++path;
+    return path;
+}
+
+} // namespace
+
+void Activity::Begin(const char* path, bool to_switch, s64 size) {
+    SCOPED_MUTEX(&m_mutex);
+    m_transfer.Begin(OneSlash(path), to_switch, size, NowNs());
+}
+
+void Activity::SetSize(s64 size) {
+    SCOPED_MUTEX(&m_mutex);
+    m_transfer.SetSize(size);
+}
+
+Result Activity::Progress(s64 off, s64 length) {
+    SCOPED_MUTEX(&m_mutex);
+    R_UNLESS(!m_transfer.cancelled, Result_TransferCancelled);
+    m_transfer.Progress(off, length, NowNs());
+    R_SUCCEED();
+}
+
+void Activity::End() {
+    SCOPED_MUTEX(&m_mutex);
+    if (!m_transfer.End(NowNs())) {
+        m_broken = m_transfer.path;
+    }
+}
+
+void Activity::FileDeleted(const char* path) {
+    SCOPED_MUTEX(&m_mutex);
+    if (m_broken == OneSlash(path)) {
+        m_broken.clear();
+        return;
+    }
+    const u64 now = NowNs();
+    if (!m_emptying && now - m_deleted_ns >= DELETED_SHOWN_NS) {
+        m_deleted = 0;
+    }
+    ++m_deleted;
+    m_deleted_ns = now;
+}
+
+void Activity::SetEmptying(bool emptying) {
+    SCOPED_MUTEX(&m_mutex);
+    const u64 now = NowNs();
+    if (emptying && !m_emptying && now - m_deleted_ns >= DELETED_SHOWN_NS) {
+        m_deleted = 0;
+    }
+    m_emptying = emptying;
+    m_deleted_ns = now;
+}
+
+void Activity::Cancel() {
+    SCOPED_MUTEX(&m_mutex);
+    m_transfer.cancelled = true;
+}
+
+logic::TransferState Activity::Transfer() const {
+    SCOPED_MUTEX(&m_mutex);
+    return m_transfer;
+}
+
+Activity::Deleted Activity::DeletedFiles() const {
+    SCOPED_MUTEX(&m_mutex);
+    return {m_deleted, m_emptying, m_emptying || (m_deleted && NowNs() - m_deleted_ns < DELETED_SHOWN_NS)};
+}
+
+// ============================================================================
+// FolderTrash
+// ============================================================================
+
+FolderTrash::FolderTrash(fs::Fs& fs, std::shared_ptr<Activity> activity) : m_fs{fs}, m_activity{std::move(activity)} {
+    mutexInit(&m_mutex);
+    condvarInit(&m_cv);
+    m_thread = std::make_unique<sphaira::utils::Async>([this]() { Run(); });
+    if (!m_thread->IsRunning()) {
+        log_write("[MTP] no thread for the trash, folders are deleted in place\n");
+    }
+}
+
+FolderTrash::~FolderTrash() {
+    {
+        SCOPED_MUTEX(&m_mutex);
+        m_stop.store(true);
+        condvarWakeAll(&m_cv);
+    }
+    m_thread.reset(); // what is left is deleted at the next start
+}
+
+bool FolderTrash::Take(const fs::FsPath& path) {
+    if (!m_thread->IsRunning() || !logic::CanMoveToTrash(path.s, config::TRASH_DIR)) {
+        return false;
+    }
+
+    SCOPED_MUTEX(&m_mutex);
+    m_fs.CreateDirectoryRecursively(config::TRASH_DIR);
+
+    fs::FsPath to;
+    FsDirEntryType type;
+    do {
+        std::snprintf(to, sizeof(to), "%s/%u", config::TRASH_DIR, m_next++);
+    } while (R_SUCCEEDED(m_fs.GetEntryType(to, &type)));
+
+    if (const Result rc = m_fs.RenameDirectory(path, to); R_FAILED(rc)) {
+        log_write("[MTP] could not move %s to the trash: 0x%X\n", path.s, rc);
+        return false;
+    }
+    m_pending = true;
+    condvarWakeAll(&m_cv);
+    return true;
+}
+
+void FolderTrash::Run() {
+    while (true) {
+        {
+            SCOPED_MUTEX(&m_mutex);
+            while (!m_pending && !m_stop.load()) {
+                condvarWait(&m_cv, &m_mutex);
+            }
+            if (m_stop.load()) return;
+            m_pending = false;
+        }
+        FsDirEntryType type;
+        if (R_FAILED(m_fs.GetEntryType(config::TRASH_DIR, &type))) {
+            continue;
+        }
+        m_activity->SetEmptying(true);
+        sphaira::App::SetAutoSleepDisabled(true);
+        if (!Empty(config::TRASH_DIR) && !m_stop.load()) {
+            log_write("[MTP] not everything in the trash could be deleted\n");
+        }
+        sphaira::App::SetAutoSleepDisabled(false);
+        m_activity->SetEmptying(false);
+    }
+}
+
+bool FolderTrash::Empty(const fs::FsPath& path) {
+    // Listed in small parts, each closed before anything in it is deleted.
+    std::vector<FsDirectoryEntry> entries(32);
+    while (!m_stop.load()) {
+        s64 count = 0;
+        {
+            fs::Dir dir;
+            if (R_FAILED(m_fs.OpenDirectory(path, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles | FsDirOpenMode_NoFileSize, &dir)) ||
+                R_FAILED(dir.Read(&count, entries.size(), entries.data()))) {
+                return false;
+            }
+        }
+        if (count <= 0) {
+            return true;
+        }
+        s64 deleted = 0;
+        for (s64 i = 0; i < count && !m_stop.load(); ++i) {
+            const auto child = std::make_unique<fs::FsPath>(fs::AppendPath(path, entries[i].name));
+            const bool is_dir = entries[i].type == FsDirEntryType_Dir;
+            if ((!is_dir || Empty(*child)) && R_SUCCEEDED(is_dir ? m_fs.DeleteDirectory(*child) : m_fs.DeleteFile(*child))) {
+                ++deleted;
+                if (!is_dir) {
+                    m_activity->FileDeleted(*child);
+                }
+            }
+        }
+        if (!deleted) {
+            return false; // the same entries would come again for ever
+        }
+    }
+    return false;
+}
+
+// ============================================================================
 // SdFsProxy
 // ============================================================================
 
-SdFsProxy::SdFsProxy(std::unique_ptr<fs::Fs> fs, const char* name, const char* display_name, OnNroChange on_nro_change)
+SdFsProxy::SdFsProxy(std::unique_ptr<fs::Fs> fs, const char* name, const char* display_name, OnNroChange on_nro_change,
+                     std::shared_ptr<Activity> activity)
 : m_name{name}
 , m_display_name{display_name}
 , m_fs{std::move(fs)}
-, m_on_nro_change{std::move(on_nro_change)} {}
+, m_on_nro_change{std::move(on_nro_change)}
+, m_activity{std::move(activity)} {
+    m_trash = std::make_unique<FolderTrash>(*m_fs, m_activity);
+}
 
 SdFsProxy::~SdFsProxy() {
+    m_trash.reset();
     if (m_fs && m_fs->IsNative()) {
         auto* native = static_cast<fs::FsNative*>(m_fs.get());
         fsFsCommit(&native->m_fs);
@@ -161,11 +354,15 @@ Result SdFsProxy::GetEntryAttributes(const char* path, haze::FileAttr* out) {
 
 Result SdFsProxy::CreateFile(const char* path, s64 size) {
     const u32 opt = size >= 0xFFFFFFFF ? FsCreateOption_BigFile : 0;
-    return m_fs->CreateFile(FixPath(path), 0, opt);
+    R_TRY(m_fs->CreateFile(FixPath(path), 0, opt));
+    m_created = path;
+    m_created_size = size >= 0xFFFFFFFF ? 0 : size; // past 4 GiB it may be just "unknown"
+    R_SUCCEED();
 }
 
 Result SdFsProxy::DeleteFile(const char* path) {
     R_TRY(m_fs->DeleteFile(FixPath(path)));
+    m_activity->FileDeleted(path);
     if (logic::EndsWithIC(path, ".nro")) {
         NotifyNro(path);
     }
@@ -193,6 +390,14 @@ Result SdFsProxy::OpenFile(const char* path, haze::FileOpenMode mode, haze::File
     if (mode == haze::FileOpenMode_WRITE && logic::EndsWithIC(path, ".nro")) {
         m_nro_writes.emplace(f, path);
     }
+    s64 size = 0;
+    if (mode == haze::FileOpenMode_READ) {
+        f->GetSize(&size);
+    } else if (m_created == path) {
+        size = m_created_size;
+    }
+    m_activity->Begin(path, mode == haze::FileOpenMode_WRITE, size);
+    m_shown = f;
     out_file->impl = f;
     R_SUCCEED();
 }
@@ -202,20 +407,30 @@ Result SdFsProxy::GetFileSize(haze::File* file, s64* out_size) {
 }
 
 Result SdFsProxy::SetFileSize(haze::File* file, s64 size) {
-    return static_cast<fs::File*>(file->impl)->SetSize(size);
+    R_TRY(static_cast<fs::File*>(file->impl)->SetSize(size));
+    if (file->impl == m_shown) {
+        m_activity->SetSize(size);
+    }
+    R_SUCCEED();
 }
 
 Result SdFsProxy::ReadFile(haze::File* file, s64 off, void* buf, u64 read_size, u64* out_bytes_read) {
-    return static_cast<fs::File*>(file->impl)->Read(off, buf, read_size, FsReadOption_None, out_bytes_read);
+    R_TRY(static_cast<fs::File*>(file->impl)->Read(off, buf, read_size, FsReadOption_None, out_bytes_read));
+    return file->impl == m_shown ? m_activity->Progress(off, *out_bytes_read) : 0;
 }
 
 Result SdFsProxy::WriteFile(haze::File* file, s64 off, const void* buf, u64 write_size) {
-    return static_cast<fs::File*>(file->impl)->Write(off, buf, write_size, FsWriteOption_None);
+    R_TRY(static_cast<fs::File*>(file->impl)->Write(off, buf, write_size, FsWriteOption_None));
+    return file->impl == m_shown ? m_activity->Progress(off, write_size) : 0;
 }
 
 void SdFsProxy::CloseFile(haze::File* file) {
     auto* f = static_cast<fs::File*>(file->impl);
     if (f) {
+        if (f == m_shown) {
+            m_shown = nullptr;
+            m_activity->End();
+        }
         const auto nro_node = m_nro_writes.extract(f);
         delete f;
         file->impl = nullptr;
@@ -230,7 +445,10 @@ Result SdFsProxy::CreateDirectory(const char* path) {
 }
 
 Result SdFsProxy::DeleteDirectoryRecursively(const char* path) {
-    R_TRY(m_fs->DeleteDirectoryRecursively(FixPath(path)));
+    const auto fixed = FixPath(path);
+    if (!m_trash->Take(fixed)) {
+        R_TRY(m_fs->DeleteDirectoryRecursively(fixed));
+    }
     NotifyNro(path);
     R_SUCCEED();
 }

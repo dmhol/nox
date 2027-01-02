@@ -113,6 +113,13 @@ const std::unordered_map<std::string_view, const char*> UK_MAP = {
     {"Drop NSP / NSZ / XCI / XCZ → microSD", "Кидайте NSP / NSZ / XCI / XCZ → microSD"},
     {"Drop NSP / NSZ / XCI / XCZ → Switch NAND", "Кидайте NSP / NSZ / XCI / XCZ → NAND Switch"},
     {"Installing via MTP...", "Встановлення через MTP..."},
+    {"Copying to microSD...", "Копіювання на microSD..."},
+    {"Copying to PC...", "Копіювання на ПК..."},
+    {"Files", "Файлів"},
+    {"Copied", "Скопійовано"},
+    {"Deleting...", "Видалення..."},
+    {"Deleted", "Видалено"},
+    {"Free space grows as files are deleted", "Вільне місце додається поступово"},
     {"Failed to start MTP server", "Не вдалося запустити MTP-сервер"},
 
     // FTP tab

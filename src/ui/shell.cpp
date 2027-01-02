@@ -681,13 +681,16 @@ void Shell::DrawProgress(NVGcontext* vg, u64 elapsed_ns) {
     std::string right_str;
     if (snap.speed > 0) {
         right_str = sphaira::utils::formatSizeStorage(static_cast<u64>(snap.speed)) + "/s";
-        if (snap.size > snap.offset) {
+        if (snap.size - snap.offset >= snap.speed) { // no flicker of 00:00 on small files
             right_str += "  ·  ETA " + sphaira::ui::ProgressBox::FormatEta(snap.size - snap.offset, snap.speed);
         }
     }
     DrawText(vg, x + w - 24.0f, y + 148.0f, 15.0f, theme::TextMuted(), right_str.c_str(), NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
 
     m_progress_cancel_rect = Rect{x + w - 164.0f, y + h - 54.0f, 140.0f, 36.0f};
+    if (!snap.overall.empty()) {
+        DrawTextTruncated(vg, x + 24.0f, y + h - 36.0f, w - 212.0f, 15.0f, theme::TextTab(), snap.overall);
+    }
     DrawButton(vg, m_progress_cancel_rect, nox::i18n::Get("Cancel").c_str(), ButtonStyle::Danger, true, 3);
 }
 

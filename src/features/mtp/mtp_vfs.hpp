@@ -1,6 +1,8 @@
 #pragma once
 
+#include "core/logic/transfer_state.hpp"
 #include "fs.hpp"
+#include "utils/thread.hpp"
 #include <haze.h>
 
 #include <atomic>
@@ -31,9 +33,68 @@ struct InstallHooks {
     void DisableAndWait();
 };
 
+// What goes on with the microSD over MTP, for the screen. Written by the MTP threads, read by the UI.
+class Activity final {
+public:
+    struct Deleted {
+        u64 files{0};
+        bool running{false};
+        bool visible{false};
+    };
+
+    Activity() { mutexInit(&m_mutex); }
+
+    void Begin(const char* path, bool to_switch, s64 size);
+    void SetSize(s64 size);
+    // An error once the user has cancelled.
+    Result Progress(s64 off, s64 length);
+    void End();
+    void FileDeleted(const char* path);
+    void SetEmptying(bool emptying);
+
+    void Cancel();
+    logic::TransferState Transfer() const;
+    Deleted DeletedFiles() const;
+
+private:
+    mutable Mutex m_mutex{};
+    logic::TransferState m_transfer{};
+    std::string m_broken{}; // a copy that broke off: its removal is not news
+    bool m_emptying{false};
+    u64 m_deleted{0};
+    u64 m_deleted_ns{0};
+};
+
+// Empties deleted folders in the background. A folder of many thousand files takes minutes to delete, the PC waits for
+// the answer much less and then keeps showing files that are gone. So the folder is moved away, which is instant.
+class FolderTrash final {
+public:
+    FolderTrash(fs::Fs& fs, std::shared_ptr<Activity> activity);
+    ~FolderTrash();
+    FolderTrash(const FolderTrash&) = delete;
+    FolderTrash& operator=(const FolderTrash&) = delete;
+
+    // false: nothing was moved, delete it in place.
+    bool Take(const fs::FsPath& path);
+
+private:
+    void Run();
+    bool Empty(const fs::FsPath& path);
+
+    fs::Fs& m_fs;
+    std::shared_ptr<Activity> m_activity;
+    Mutex m_mutex{};
+    CondVar m_cv{};
+    std::atomic_bool m_stop{false};
+    bool m_pending{true}; // a previous run may have left something
+    u32 m_next{0};
+    std::unique_ptr<sphaira::utils::Async> m_thread{};
+};
+
 class SdFsProxy final : public haze::FileSystemProxyImpl {
 public:
-    SdFsProxy(std::unique_ptr<fs::Fs> fs, const char* name, const char* display_name, OnNroChange on_nro_change);
+    SdFsProxy(std::unique_ptr<fs::Fs> fs, const char* name, const char* display_name, OnNroChange on_nro_change,
+              std::shared_ptr<Activity> activity);
     ~SdFsProxy();
 
     const char* GetName() const override { return m_name.c_str(); }
@@ -67,8 +128,13 @@ private:
     std::string m_name;
     std::string m_display_name;
     std::unique_ptr<fs::Fs> m_fs{};
+    std::unique_ptr<FolderTrash> m_trash{}; // after m_fs: it must go first
     OnNroChange m_on_nro_change{};
     std::unordered_map<fs::File*, std::string> m_nro_writes{};
+    std::shared_ptr<Activity> m_activity;
+    fs::File* m_shown{nullptr}; // the file whose progress is shown
+    std::string m_created{};    // the size comes with CreateFile, before the file is opened
+    s64 m_created_size{0};
 };
 
 class InstallFsProxy final : public haze::FileSystemProxyImpl {

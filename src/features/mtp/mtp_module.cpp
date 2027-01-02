@@ -1,15 +1,19 @@
 #include "features/mtp/mtp_module.hpp"
 #include "features/mtp/mtp_vfs.hpp"
+#include "app.hpp"
 #include "app_config.hpp"
 #include "core/i18n.hpp"
 #include "fs.hpp"
 #include "log.hpp"
 #include "ui/theme.hpp"
 #include "ui/widgets.hpp"
+#include "utils/utils.hpp"
 
 #include <haze.h>
 #include <atomic>
+#include <cmath>
 #include <memory>
+#include <numbers>
 
 namespace nox::features {
 namespace {
@@ -36,7 +40,24 @@ void HazeCallback(const haze::CallbackData* data) {
     }
 }
 
+// A short read, such as a thumbnail in Explorer, opens no window.
+constexpr u64 COPY_SHOWN_AFTER_NS = 300'000'000ULL;
+
+u64 NowNs() {
+    return armTicksToNs(armGetSystemTick());
+}
+
+std::string CountText(u64 files) {
+    return i18n::Get("Files") + ": " + std::to_string(files);
+}
+
+std::string CountText(const logic::TransferState& t) {
+    return CountText(t.files) + "  ·  " + sphaira::utils::formatSizeStorage(static_cast<u64>(t.bytes));
+}
+
 } // namespace
+
+MtpModule::MtpModule() : m_activity{std::make_shared<mtp_vfs::Activity>()} {}
 
 void MtpModule::OnAppStart(Services& svc) {
     m_svc = &svc;
@@ -50,8 +71,46 @@ void MtpModule::OnAppShutdown(Services& /*svc*/) {
     m_svc = nullptr;
 }
 
-void MtpModule::TickBackground(Services& /*svc*/) {
+void MtpModule::TickBackground(Services& svc) {
     m_usb_connected = m_running && g_usb_session_open.load();
+    if (m_running) {
+        ShowCopying(svc);
+    }
+}
+
+void MtpModule::ShowCopying(Services& svc) {
+    const u64 now = NowNs();
+    const auto state = m_activity->Transfer();
+    if (!state.InBatch(now) || state.cancelled || now - state.began_ns < COPY_SHOWN_AFTER_NS || svc.has_active_progress()) {
+        return;
+    }
+
+    svc.run_progress(std::make_unique<sphaira::ui::ProgressBox>(
+        0, i18n::Get(state.to_switch ? "Copying to microSD..." : "Copying to PC..."), std::string{logic::ParentFolder(state.path)},
+        [activity = m_activity](sphaira::ui::ProgressBox* pbox) -> Result {
+            sphaira::App::SetAutoSleepDisabled(true);
+            ON_SCOPE_EXIT(sphaira::App::SetAutoSleepDisabled(false));
+            while (true) {
+                const auto t = activity->Transfer();
+                if (!t.InBatch(NowNs())) {
+                    R_SUCCEED();
+                }
+                if (pbox->ShouldExit()) {
+                    activity->Cancel();
+                    R_THROW(Result_TransferCancelled);
+                }
+                pbox->SetActionName(i18n::Get(t.to_switch ? "Copying to microSD..." : "Copying to PC..."));
+                pbox->SetFile(std::string{logic::ParentFolder(t.path)}, std::string{logic::FileName(t.path)},
+                              t.offset, t.size, t.speed, CountText(t));
+                svcSleepThread(50'000'000);
+            }
+        },
+        [activity = m_activity, &svc](Result rc) {
+            if (const auto t = activity->Transfer(); R_SUCCEEDED(rc) && t.files) {
+                svc.toast(i18n::Get("Copied") + "  ·  " + CountText(t));
+            }
+            if (svc.refresh_files) svc.refresh_files();
+        }));
 }
 
 bool MtpModule::StartServer(Services& svc) {
@@ -68,7 +127,7 @@ bool MtpModule::StartServer(Services& svc) {
 
     g_haze_entries.clear();
     g_haze_entries.emplace_back(std::make_shared<mtp_vfs::SdFsProxy>(
-        std::make_unique<fs::FsNativeSd>(), "", "microSD", std::move(on_nro_change)));
+        std::make_unique<fs::FsNativeSd>(), "", "microSD", std::move(on_nro_change), m_activity));
     g_install_sd_fs = std::make_shared<mtp_vfs::InstallFsProxy>("install_sd", "Install (SD)", true, &g_hooks);
     g_haze_entries.emplace_back(g_install_sd_fs);
     g_install_nand_fs = std::make_shared<mtp_vfs::InstallFsProxy>("install_nand", "Install (NAND)", false, &g_hooks);
@@ -207,13 +266,46 @@ void MtpModule::Draw(NVGcontext* vg, const Rect& area, Services& /*svc*/) {
                      m_running ? "READY" : "OFFLINE");
     }
 
+    float foot_y = tile_y + tile_h + 18.0f;
+    if (m_activity->DeletedFiles().visible) {
+        DrawDeleted(vg, {area.x, foot_y, area.w, 84.0f});
+        foot_y += 84.0f + 16.0f;
+    }
+
     const std::string last_file = m_installer.LastFile();
     if (!last_file.empty()) {
-        const float foot_y = tile_y + tile_h + 18.0f;
         ui::DrawRectFill(vg, area.x, foot_y, area.w, 54.0f, theme::CardBg());
         ui::DrawRectStroke(vg, area.x, foot_y, area.w, 54.0f, 1.0f, theme::Border());
         ui::DrawTextTruncated(vg, area.x + 20.0f, foot_y + 27.0f, area.w - 40.0f, 15.0f,
                               theme::TextMuted(), "Last MTP transfer: " + last_file);
+    }
+}
+
+void MtpModule::DrawDeleted(NVGcontext* vg, const Rect& r) {
+    const auto deleted = m_activity->DeletedFiles();
+    ui::DrawRectFill(vg, r.x, r.y, r.w, r.h, theme::CardBg());
+    ui::DrawRectStroke(vg, r.x, r.y, r.w, r.h, 1.0f, deleted.running ? theme::BorderStrong() : theme::Border());
+
+    const float text_y = r.y + 28.0f;
+    ui::DrawText(vg, r.x + 20.0f, text_y, 18.0f, theme::Text(), i18n::Tr(deleted.running ? "Deleting..." : "Deleted"));
+    ui::DrawText(vg, r.x + r.w - 20.0f, text_y, 15.0f, theme::Accent(), CountText(deleted.files).c_str(),
+                 NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
+    if (deleted.running) {
+        ui::DrawText(vg, r.x + r.w * 0.5f, text_y, 14.0f, theme::TextMuted(),
+                     i18n::Tr("Free space grows as files are deleted"), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+    }
+
+    // How many are left is not known, so the bar only shows that it goes on.
+    const float bar_x = r.x + 20.0f;
+    const float bar_y = r.y + 54.0f;
+    const float bar_w = r.w - 40.0f;
+    constexpr float BAR_H = 8.0f;
+    ui::DrawProgressBar(vg, bar_x, bar_y, bar_w, BAR_H, deleted.running ? 0.0f : 1.0f);
+    if (deleted.running) {
+        constexpr u64 PERIOD_NS = 2'200'000'000ULL;
+        const float phase = 2.0f * std::numbers::pi_v<float> * static_cast<float>(NowNs() % PERIOD_NS) / static_cast<float>(PERIOD_NS);
+        const float segment_w = bar_w * 0.18f;
+        ui::DrawRectFill(vg, bar_x + (bar_w - segment_w) * (1.0f - std::cos(phase)) * 0.5f, bar_y, segment_w, BAR_H, theme::Accent());
     }
 }
 

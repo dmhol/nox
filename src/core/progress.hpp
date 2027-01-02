@@ -31,6 +31,8 @@ struct ProgressBox {
     auto NewTransfer(const std::string& transfer) -> ProgressBox&;
     auto ResetTranfser() -> ProgressBox&;
     auto UpdateTransfer(s64 offset, s64 size) -> ProgressBox&;
+    // A batch of files counted elsewhere: the file in flight, the speed of all of them and a line about the whole.
+    auto SetFile(const std::string& title, const std::string& name, s64 offset, s64 size, s64 speed, const std::string& overall) -> ProgressBox&;
     auto SetImage(int image) -> ProgressBox&;
     auto SetImageData(std::vector<u8>& data) -> ProgressBox&;
     auto SetImageDataConst(std::span<const u8> data) -> ProgressBox&;
@@ -39,6 +41,7 @@ struct ProgressBox {
         std::string action{};
         std::string title{};
         std::string transfer{};
+        std::string overall{};
         s64 offset{};
         s64 size{};
         s64 speed{};
@@ -99,6 +102,7 @@ private:
     std::string m_action{};
     std::string m_title{};
     std::string m_transfer{};
+    std::string m_overall{};
     s64 m_size{};
     s64 m_offset{};
     s64 m_last_offset{};

@@ -51,6 +51,28 @@ inline bool IsVersionNewer(std::string_view current, std::string_view candidate)
     return false;
 }
 
+// Whether a deleted folder may be moved into the trash: not the root, not the trash, nor a folder that holds it.
+inline bool CanMoveToTrash(std::string_view path, std::string_view trash) {
+    while (path.size() > 1 && path.back() == '/') {
+        path.remove_suffix(1);
+    }
+    if (path.size() < 2 || path.front() != '/') {
+        return false;
+    }
+    const auto same = [](char a, char b) {
+        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    };
+    if (path.size() > trash.size()) {
+        return true;
+    }
+    for (size_t i = 0; i < path.size(); ++i) {
+        if (!same(path[i], trash[i])) {
+            return true;
+        }
+    }
+    return path.size() < trash.size() && trash[path.size()] != '/';
+}
+
 inline std::string ToLowerAscii(std::string_view s) {
     std::string out;
     out.reserve(s.size());

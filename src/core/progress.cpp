@@ -113,6 +113,17 @@ auto ProgressBox::UpdateTransfer(s64 offset, s64 size) -> ProgressBox& {
     return *this;
 }
 
+auto ProgressBox::SetFile(const std::string& title, const std::string& name, s64 offset, s64 size, s64 speed, const std::string& overall) -> ProgressBox& {
+    SCOPED_MUTEX(&m_mutex);
+    m_title = title;
+    m_transfer = name;
+    m_offset = offset;
+    m_size = size;
+    m_speed = speed;
+    m_overall = overall;
+    return *this;
+}
+
 auto ProgressBox::SetImage(int /*image*/) -> ProgressBox& {
     return *this;
 }
@@ -138,6 +149,7 @@ auto ProgressBox::GetSnapshot() -> Snapshot {
     snap.action = m_action;
     snap.title = m_title;
     snap.transfer = m_transfer;
+    snap.overall = m_overall;
     snap.offset = m_offset;
     snap.size = m_size;
     snap.speed = m_speed;
